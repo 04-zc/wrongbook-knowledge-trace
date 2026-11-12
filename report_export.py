@@ -21,7 +21,8 @@ def collect_report(subject_id=None):
         status_counts[q.get('status', 0)] = status_counts.get(q.get('status', 0), 0) + 1
     trend = db.trend_data(subject_id=subject_id, days=30)
     weak = [x for x in db.weak_analysis(subject_id=subject_id, top_n=10) if x.get('question_count')]
-    plans = [p for p in db.list_review_plans() if p.get('status') == 'pending']
+    plans = [p for p in db.list_review_plans() if p.get('status') == 'pending'
+             and (not subject_id or p.get('subject_id') == subject_id)]
     subject_name = '全部学科'
     if subject_id:
         match = [s for s in db.list_subjects() if s['id'] == subject_id]
@@ -36,7 +37,7 @@ def collect_report(subject_id=None):
             'added_30d': sum(x['added'] for x in trend),
             'wrong_reviews_30d': sum(x['wrong_reviews'] for x in trend),
             'reviews': db.review_stats(subject_id),
-            'plans': db.review_plan_counts(),
+            'plans': db.review_plan_counts(subject_id),
             'status_counts': status_counts
         },
         'weak': weak,

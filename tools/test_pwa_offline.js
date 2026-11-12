@@ -101,7 +101,12 @@ const sandbox = {
 
 vm.createContext(sandbox);
 const swPath = path.join(__dirname, '..', 'static', 'sw.js');
-vm.runInContext(fs.readFileSync(swPath, 'utf8'), sandbox, { filename: 'sw.js' });
+// 模拟服务端注入版本号，避免把模板占位符误当成实际缓存版本。
+const shellVersion = 'audit-version';
+const shellCacheName = 'wrongbook-shell-' + shellVersion;
+const userCacheName = 'wrongbook-user-1-' + shellVersion;
+const workerSource = fs.readFileSync(swPath, 'utf8').replaceAll('__SHELL_VERSION__', shellVersion);
+vm.runInContext(workerSource, sandbox, { filename: 'sw.js' });
 
 async function fire(type, event) {
     let waited = null;
@@ -126,9 +131,11 @@ async function requestThroughWorker(url) {
 
 (async () => {
     await fire('install', {});
-    const shell = cacheStores.get('wrongbook-shell-v6');
-    check('安装时写入 v6 外壳缓存',
-        Boolean(shell && shell.store.has('/static/app.js')));
+    const shell = cacheStores.get(shellCacheName);
+    check('安装时写入带当前版本的外壳缓存',
+        Boolean(shell && shell.store.has('/static/app.js?v=' + shellVersion)));
+    check('不缓存无版本号的应用脚本',
+        Boolean(shell && !shell.store.has('/static/app.js')));
 
     fetchCalls = [];
     const uploadResponse = await requestThroughWorker('http://localhost:5000/uploads/u1/secret.png');
@@ -136,13 +143,13 @@ async function requestThroughWorker(url) {
     check('上传文件不触发网络或缓存写入', fetchCalls.length === 0);
 
     await fire('message', { data: { type: 'SET_USER', userId: '1' } });
-    if (!cacheStores.has('wrongbook-user-1-v6')) {
-        cacheStores.set('wrongbook-user-1-v6', new FakeCache());
+    if (!cacheStores.has(userCacheName)) {
+        cacheStores.set(userCacheName, new FakeCache());
     }
     fetchCalls = [];
     fetchImpl = () => Promise.resolve(new FakeResponse('me-json'));
     const meResponse = await requestThroughWorker('http://localhost:5000/api/auth/me');
-    const userCache = cacheStores.get('wrongbook-user-1-v6');
+    const userCache = cacheStores.get(userCacheName);
     check('/api/auth/me 走网络', Boolean(meResponse) && meResponse.body === 'me-json');
     check('/api/auth/me 不写入缓存',
         !(userCache && userCache.store.has('http://localhost:5000/api/auth/me')));
@@ -163,8 +170,8 @@ async function requestThroughWorker(url) {
     await fire('activate', {});
     check('升级时清理 v4 外壳缓存', !cacheStores.has('wrongbook-shell-v4'));
     check('升级时清理旧用户缓存', !cacheStores.has('wrongbook-user-9-v4'));
-    check('升级后保留 v6 缓存',
-        cacheStores.has('wrongbook-shell-v6') && cacheStores.has('wrongbook-user-1-v6'));
+    check('升级后保留当前版本缓存',
+        cacheStores.has(shellCacheName) && cacheStores.has(userCacheName));
 
     console.log('=== PASS (' + PASS.length + ') ===');
     PASS.forEach(name => console.log('  ok  ' + name));

@@ -4,7 +4,7 @@
 
 ## 测试脚本
 
-六个 Python 脚本都使用临时数据库，不会读写项目的 `data.db`；`test_pwa_offline.js` 只检查 Service Worker 缓存策略。
+Python 测试脚本都使用临时数据库，不会读写项目的 `data.db`；上传测试使用临时上传目录。两个 JavaScript 测试分别检查 Service Worker 缓存策略和前端事件、日期边界。
 
 | 脚本 | 用途 |
 | --- | --- |
@@ -15,6 +15,11 @@
 | `test_integration.py` | AI/OCR 调用链：mock 模型与 OCR 引擎，可选真实调用 |
 | `test_reports.py` | 报表逐页核对：Word 段落表格、PDF 每页文本、汇总接口一致性 |
 | `test_pwa_offline.js` | Service Worker 离线回归：缓存策略、上传文件隔离、版本升级清理 |
+| `test_audit.py` | 审查回归：复习计划归属、日期校验、重复提交、关联清理、备份状态恢复、学科报表过滤 |
+| `test_frontend.js` | 前端回归：页面事件、草稿与账号隔离、编辑保护、连续复习、图片缩放旋转、导图暂存、新手引导 |
+| `test_features.py` | 学习闭环与备份回归：溯源证据、作答记录、重复题、ZIP/JSON/SQLite 预览、事务回滚、附件恢复 |
+| `test_browser_features.py` | 启动临时服务，自动操作真实 Edge 浏览器，检查桌面及手机布局；模型使用模拟数据 |
+| `test_browser_comfort.js` | 舒适性浏览器回归，由 Python 启动器的 `--comfort` 参数调用，覆盖草稿、账号切换、连续复习、图片预览、新手引导 |
 
 运行方式：
 
@@ -26,7 +31,19 @@ python tools/test_weak.py
 python tools/test_integration.py
 python tools/test_reports.py
 node tools/test_pwa_offline.js
+python tools/test_audit.py
+node tools/test_frontend.js
+python tools/test_features.py
 ```
+
+浏览器测试使用本机已有 Playwright，无需新增项目依赖。先把环境变量 `PW_CORE` 指向已有 `playwright` 模块目录，再运行：
+
+```powershell
+python tools/test_browser_features.py
+python tools/test_browser_features.py --comfort
+```
+
+浏览器测试使用临时账号和数据库，结束后关闭服务和浏览器。截图保存到 `output/playwright/features-*.png` 和 `output/playwright/comfort-*.png`。两个浏览器 JavaScript 脚本由 Python 启动器自动调用，不需单独启动。
 
 ## 演示脚本
 

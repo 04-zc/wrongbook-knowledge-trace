@@ -22,6 +22,8 @@ for st in ['CREATE INDEX IF NOT EXISTS idx_questions_user_deleted ON questions(u
         from sqlalchemy import text; c.execute(text(st))
 
 import app as webapp
+webapp.UPLOAD_DIR = os.path.join(TMP, 'uploads')
+os.makedirs(webapp.UPLOAD_DIR)
 webapp.app.config['TESTING'] = True
 webapp.app.config['CSRF_ENABLED'] = False
 client = webapp.app.test_client()

@@ -7,6 +7,9 @@ import sqlite3
 import uuid
 import contextvars
 import json
+import re
+import unicodedata
+from difflib import SequenceMatcher
 from datetime import datetime, timedelta
 from sqlalchemy import (
     create_engine, Column, Integer, String, Text, DateTime,
@@ -637,6 +640,9 @@ def delete_kp(kid):
             break
         ids.extend(new_ids)
     session.execute(delete(QuestionKP).where(QuestionKP.kp_id.in_(ids)))
+    # 这些附属表没有 ORM 级联关系，需显式清理，避免删除目录后资料仍留在库中。
+    for model in (AiMaterial, LearningResource, KpFeedback):
+        session.execute(delete(model).where(model.kp_id.in_(ids)))
     session.execute(delete(KnowledgePoint).where(KnowledgePoint.id.in_(ids), KnowledgePoint.user_id == uid))
     session.commit()
     session.close()
@@ -885,28 +891,125 @@ def purge_question(qid):
     session = get_session()
     q = session.execute(select(Question).where(Question.id == qid, Question.user_id == uid, Question.deleted_at.is_not(None))).scalar_one_or_none()
     if q:
+        # 复习日志和知识点关联由 ORM 清理，其余附属表需要手动清理。
+        for model in (ReviewPlan, KnowledgeTrace, MindMap, KpFeedback):
+            session.execute(delete(model).where(model.question_id == qid))
         session.delete(q)
         session.commit()
     session.close()
     return True
 
-def add_review(qid, result, note=''):
+def add_review(qid, result, note='', attempt_text=None):
+    if result not in (0, 1):
+        raise ValueError('复习结果只能是已掌握或仍需加强')
+    if attempt_text is not None and not isinstance(attempt_text, str):
+        raise ValueError('本次作答必须是文本')
     uid = current_user_id()
     session = get_session()
     q = session.execute(select(Question).where(Question.id == qid, Question.user_id == uid, Question.deleted_at.is_(None))).scalar_one_or_none()
     if not q:
         session.close()
         return False
-    session.add(ReviewLog(question_id=qid, result=result, note=note))
+    point_ids = {link.kp_id for link in q.kp_links}
+    # 复用 note 保存有标记的结构化记录，兼容旧笔记且无需迁移用户数据库。
+    before = {}
+    if attempt_text is not None and point_ids:
+        before = {point['id']: point for point in weak_analysis(q.subject_id, top_n=len(list_kps(q.subject_id)))
+                  if point['id'] in point_ids}
+    log = ReviewLog(question_id=qid, result=result, note=note)
+    session.add(log)
     q.status = 1 if result == 1 else 0
     session.commit()
+    if attempt_text is not None:
+        after = {point['id']: point for point in weak_analysis(q.subject_id, top_n=len(list_kps(q.subject_id)))
+                 if point['id'] in point_ids} if point_ids else {}
+        log.note = json.dumps({
+            'kind': 'review_attempt', 'attempt_text': attempt_text.strip(), 'note': note,
+            'weak_changes': [{'name': point['name'], 'before': point['weak_index'],
+                              'after': after[kid]['weak_index']}
+                             for kid, point in before.items() if kid in after]
+        }, ensure_ascii=False)
+        session.commit()
     session.close()
     return True
+
+
+def question_review_history(qid):
+    if not get_question(qid):
+        return None
+    with get_session() as session:
+        logs = session.execute(select(ReviewLog).where(ReviewLog.question_id == qid)
+                               .order_by(ReviewLog.review_date.desc(), ReviewLog.id.desc())).scalars().all()
+        entries = []
+        for log in logs:
+            detail = {}
+            try:
+                parsed = json.loads(log.note or '')
+                if isinstance(parsed, dict) and parsed.get('kind') == 'review_attempt':
+                    detail = parsed
+            except (TypeError, ValueError):
+                pass
+            entries.append({'id': log.id, 'review_date': log.review_date.isoformat(),
+                            'result': log.result, 'note': detail.get('note', log.note or ''),
+                            'attempt_text': detail.get('attempt_text', ''),
+                            'weak_changes': detail.get('weak_changes', [])})
+        consecutive = 0
+        for entry in entries:
+            if entry['result'] != 1:
+                break
+            consecutive += 1
+        # 两个等大的时间窗口便于比较；只有一次复习时不虚构“提升”。
+        window = min(len(entries) // 2, 5)
+        recent = round(sum(e['result'] == 1 for e in entries[:window]) / window * 100, 1) if window else None
+        previous = round(sum(e['result'] == 1 for e in entries[window:window * 2]) / window * 100, 1) if window else None
+        return {'entries': entries[:20], 'total': len(entries), 'consecutive_correct': consecutive,
+                'comparison_window': window, 'recent_accuracy': recent, 'previous_accuracy': previous}
+
+
+def similar_questions(title_text, subject_id=None, exclude_id=None):
+    if not isinstance(title_text, str):
+        raise ValueError('题干必须是文本')
+    def normalized(value):
+        return re.sub(r'\s+', '', unicodedata.normalize('NFKC', value or '')).casefold()[:4000]
+    title = normalized(title_text)
+    if not title:
+        return []
+    with get_session() as session:
+        rows = session.execute(select(Question.id, Question.title_text).where(
+            Question.user_id == current_user_id(), Question.deleted_at.is_(None),
+            Question.subject_id == subject_id, Question.id != exclude_id
+        )).all()
+    matches = []
+    for qid, text in rows:
+        candidate = normalized(text)
+        # 短题干只报完全相同，避免把“求 x”一类短句误判为重复。
+        ratio = 1.0 if title == candidate else 0.0
+        if min(len(title), len(candidate)) >= 12:
+            matcher = SequenceMatcher(None, title, candidate)
+            if matcher.quick_ratio() >= 0.88:
+                ratio = matcher.ratio()
+        if ratio >= 0.88:
+            matches.append({'id': qid, 'title_text': text[:180], 'similarity': round(ratio, 3)})
+    return sorted(matches, key=lambda item: (-item['similarity'], item['id']))[:5]
 
 # ---------- review plans ----------
 def add_review_plan(question_id, plan_date, note=''):
     uid = current_user_id()
+    if not isinstance(plan_date, str):
+        raise ValueError('复习日期应为 YYYY-MM-DD 格式的有效日期')
+    try:
+        parsed_date = datetime.strptime(plan_date, '%Y-%m-%d').date()
+    except ValueError:
+        raise ValueError('复习日期应为 YYYY-MM-DD 格式的有效日期') from None
+    if parsed_date.isoformat() != plan_date:
+        raise ValueError('复习日期应为 YYYY-MM-DD 格式的有效日期')
     session = get_session()
+    question = session.execute(select(Question.id).where(
+        Question.id == question_id, Question.user_id == uid, Question.deleted_at.is_(None)
+    )).scalar_one_or_none()
+    if question is None:
+        session.close()
+        raise ValueError('错题不存在或不属于当前用户')
     existing = session.execute(
         select(ReviewPlan).where(
             ReviewPlan.user_id == uid,
@@ -931,7 +1034,7 @@ def list_review_plans():
     rows = session.execute(
         select(ReviewPlan, Question)
         .join(Question, ReviewPlan.question_id == Question.id)
-        .where(ReviewPlan.user_id == uid, Question.deleted_at.is_(None))
+        .where(ReviewPlan.user_id == uid, Question.user_id == uid, Question.deleted_at.is_(None))
         .order_by(ReviewPlan.plan_date, ReviewPlan.id)
     ).all()
     result = []
@@ -954,12 +1057,18 @@ def complete_review_plan(plan_id, result=1, note=''):
     if not plan:
         session.close()
         return False
+    q = session.get(Question, plan.question_id)
+    if not q or q.user_id != uid or q.deleted_at is not None:
+        session.close()
+        return False
+    # 网络重试或重复点击不能把同一个计划计为多次复习。
+    if plan.status != 'pending':
+        session.close()
+        return True
     plan.status = 'done' if result == 1 else 'skipped'
     plan.note = note or plan.note
-    q = session.get(Question, plan.question_id)
-    if q and q.user_id == uid:
-        q.status = 1 if result == 1 else 0
-        session.add(ReviewLog(question_id=q.id, result=result, note=note))
+    q.status = 1 if result == 1 else 0
+    session.add(ReviewLog(question_id=q.id, result=result, note=note))
     session.commit()
     session.close()
     return True
@@ -976,25 +1085,24 @@ def delete_review_plan(plan_id):
     session.close()
     return True
 
-def review_plan_counts():
+def review_plan_counts(subject_id=None):
     uid = current_user_id()
-    today = datetime.utcnow().date().isoformat()
+    today = datetime.now().date().isoformat()
     session = get_session()
-    today_count = session.execute(
-        select(func.count()).select_from(ReviewPlan).where(
-            ReviewPlan.user_id == uid, ReviewPlan.plan_date == today, ReviewPlan.status == 'pending'
-        )
-    ).scalar() or 0
-    overdue = session.execute(
-        select(func.count()).select_from(ReviewPlan).where(
-            ReviewPlan.user_id == uid, ReviewPlan.plan_date < today, ReviewPlan.status == 'pending'
-        )
-    ).scalar() or 0
+    # 与计划列表使用相同的题目归属和回收站条件，避免出现“列表为空但仍有提醒”。
+    query = select(func.count()).select_from(ReviewPlan).join(
+        Question, ReviewPlan.question_id == Question.id
+    ).where(ReviewPlan.user_id == uid, ReviewPlan.status == 'pending',
+            Question.user_id == uid, Question.deleted_at.is_(None))
+    if subject_id:
+        query = query.where(Question.subject_id == subject_id)
+    today_count = session.execute(query.where(ReviewPlan.plan_date == today)).scalar() or 0
+    overdue = session.execute(query.where(ReviewPlan.plan_date < today)).scalar() or 0
     session.close()
     return {'today': today_count, 'overdue': overdue, 'total': today_count + overdue}
 
 def generate_today_plans(subject_id=None, limit=10):
-    today = datetime.utcnow().date().isoformat()
+    today = datetime.now().date().isoformat()
     created = []
     existing_pairs = {
         (p['question_id'], p['plan_date'])
@@ -1726,17 +1834,40 @@ def read_sqlite_export(path, user_id=None):
     return data
 
 def import_user_data(user_id, data):
+    def restored_datetime(value):
+        if not value:
+            return None
+        try:
+            return datetime.fromisoformat(value.replace('Z', '+00:00'))
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    # 先校验容易在数据库层抛异常的字段，避免无效备份开启数据库事务。
+    for log in data.get('review_logs', []):
+        if log.get('result', 0) not in (0, 1):
+            raise ValueError('复习记录结果无效')
+        if isinstance(log.get('review_date'), dict):
+            raise ValueError('复习记录日期无效')
+        if isinstance(log.get('review_date'), str):
+            try:
+                datetime.fromisoformat(log['review_date'].replace('Z', '+00:00'))
+            except ValueError as exc:
+                raise ValueError('复习记录日期无效') from exc
+    for plan in data.get('review_plans', []):
+        if plan.get('status', 'pending') not in ('pending', 'done', 'skipped'):
+            raise ValueError('复习计划状态无效')
     session = get_session()
     subject_map = {}
     kp_map = {}
     question_map = {}
-    stats = {'subjects': 0, 'knowledge_points': 0, 'questions': 0}
+    stats = {'subjects': 0, 'knowledge_points': 0, 'questions': 0, 'merged_subjects': 0}
     for s in data.get('subjects', []):
         existing = session.execute(
             select(Subject).where(Subject.user_id == user_id, Subject.name == s.get('name'))
         ).scalar_one_or_none()
         if existing:
             subject_map[s['id']] = existing.id
+            stats['merged_subjects'] += 1
         else:
             obj = Subject(user_id=user_id, name=s.get('name', '未命名学科'), icon=s.get('icon', ''))
             session.add(obj)
@@ -1774,7 +1905,11 @@ def import_user_data(user_id, data):
             analysis=q.get('analysis', ''),
             mistake_reason=q.get('mistake_reason', ''),
             source=q.get('source', 'import'),
-            status=q.get('status', 0)
+            status=q.get('status', 0),
+            # 恢复原始时间及回收站状态，否则统计趋势改变、已删除题目会重新出现。
+            created_at=restored_datetime(q.get('created_at')),
+            updated_at=restored_datetime(q.get('updated_at')),
+            deleted_at=restored_datetime(q.get('deleted_at'))
         )
         session.add(obj)
         session.flush()
@@ -1788,10 +1923,8 @@ def import_user_data(user_id, data):
                     is_auto=bool(link.get('is_auto')),
                     confidence=link.get('confidence', 0)
                 ))
-    session.commit()
-    session.close()
-    # 恢复复习记录（累计错误次数、正确率依赖这些数据）
-    session = get_session()
+    # 所有表共用同一个事务；任何关联数据出错时都回滚整次导入，
+    # 避免留下只有学科或错题、缺了复习记录和导图的半套数据。
     for log in data.get('review_logs', []):
         old_qid = log.get('question_id')
         if old_qid not in question_map:
@@ -1808,8 +1941,6 @@ def import_user_data(user_id, data):
             result=log.get('result', 0),
             note=log.get('note', '')
         ))
-    session.commit()
-    session.close()
     # 其他附属数据按映射恢复。llm_api_key 属于导入方自己的凭据，
     # 备份包里的同键值会让导入方静默换上别人的 Key，因此只导入白名单内的偏好项。
     IMPORTABLE_SETTINGS = {
@@ -1820,30 +1951,53 @@ def import_user_data(user_id, data):
     for s in data.get('settings', []):
         key = s.get('key')
         if key and key in IMPORTABLE_SETTINGS:
-            set_setting(key, s.get('value', ''))
+            current = session.get(Setting, (user_id, key))
+            if current:
+                current.value = str(s.get('value', ''))
+            else:
+                session.add(Setting(user_id=user_id, key=key, value=str(s.get('value', ''))))
     for m in data.get('ai_materials', []):
         if m.get('kp_id') in kp_map:
-            add_ai_material(kp_map[m['kp_id']], m.get('type', 'custom'), m.get('content', ''))
+            session.add(AiMaterial(user_id=user_id, kp_id=kp_map[m['kp_id']],
+                                   type=m.get('type', 'custom'), content=m.get('content', '')))
     for r in data.get('learning_resources', []):
         if r.get('kp_id') in kp_map:
-            add_learning_resource(kp_map[r['kp_id']], r)
+            session.add(LearningResource(
+                user_id=user_id, kp_id=kp_map[r['kp_id']], type=r.get('type', 'note'),
+                title=r.get('title', ''), url=r.get('url', ''), page=r.get('page', ''),
+                content=r.get('content', ''), attachment=r.get('attachment', '')
+            ))
+    # 备份恢复保留已完成/已跳过计划，也保留回收站题目的计划，供还原题目后使用。
     for p in data.get('review_plans', []):
         if p.get('question_id') in question_map:
-            add_review_plan(question_map[p['question_id']], p.get('plan_date'), p.get('note', ''))
+            session.add(ReviewPlan(
+                user_id=user_id, question_id=question_map[p['question_id']],
+                plan_date=p.get('plan_date'), note=p.get('note', ''),
+                status=p.get('status', 'pending'),
+                created_at=restored_datetime(p.get('created_at'))
+            ))
     for t in data.get('knowledge_traces', []):
         if t.get('question_id') in question_map:
-            add_trace(question_map[t['question_id']], t.get('content', '{}'))
+            session.add(KnowledgeTrace(user_id=user_id, question_id=question_map[t['question_id']],
+                                       content=t.get('content', '{}')))
     for m in data.get('mind_maps', []):
         if m.get('question_id') in question_map:
-            save_mind_map(question_map[m['question_id']], m.get('data', '{}'))
+            session.add(MindMap(user_id=user_id, question_id=question_map[m['question_id']],
+                                data=m.get('data', '{}')))
     for f in data.get('kp_feedback', []):
         if f.get('kp_id') in kp_map:
-            add_kp_feedback(
-                question_map.get(f.get('question_id')),
-                kp_map[f['kp_id']],
-                f.get('action', 'confirm')
-            )
-    return stats
+            session.add(KpFeedback(
+                user_id=user_id, question_id=question_map.get(f.get('question_id')),
+                kp_id=kp_map[f['kp_id']], action=f.get('action', 'confirm')
+            ))
+    try:
+        session.commit()
+        return stats
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
 
 def trend_data(subject_id=None, days=30):
     uid = current_user_id()

@@ -34,6 +34,8 @@ db.SessionLocal = sessionmaker(bind=db.engine)
 db.Base.metadata.create_all(db.engine)
 
 import app as webapp
+webapp.UPLOAD_DIR = os.path.join(TMP, 'uploads')
+os.makedirs(webapp.UPLOAD_DIR)
 
 webapp.app.config['TESTING'] = True
 webapp.app.config['CSRF_ENABLED'] = False

@@ -6,9 +6,13 @@ import json
 import re
 import hmac
 import secrets
+import ssl
 import time
+import tempfile
 import threading
+import uuid
 import zipfile
+from urllib.parse import urlsplit
 import requests
 import docx
 import pymupdf
@@ -34,7 +38,6 @@ except Exception as e:
     logger.info('PaddleOCR 不可用，拍照识别将降级为仅保存图片: %s', e)
     PADDLE_AVAILABLE = False
 
-_ocr = None
 _ocr_cache = {}
 def get_ocr():
     lang = db.get_setting('ocr_lang', 'ch') or 'ch'
@@ -420,6 +423,60 @@ def local_recommend(text, subject_id):
     matches.sort(key=lambda m: m['confidence'], reverse=True)
     return matches[:3]
 
+_CA_BUNDLE = None
+
+
+def llm_verify_path():
+    """返回 requests 校验用的 CA 包路径。
+
+    Python 在 Windows 上只信任 certifi 内置证书，不读系统证书库；校园网、
+    公司网、代理或杀毒软件做 HTTPS 拦截时，它签发的根证书不在 certifi 里，
+    就会报 CERTIFICATE_VERIFY_FAILED。这里把系统证书库合并进一份临时 CA
+    包，既保留证书校验，又能适配被拦截的网络。
+    """
+    global _CA_BUNDLE
+    if _CA_BUNDLE is not None:
+        return _CA_BUNDLE
+    _CA_BUNDLE = True
+    try:
+        import certifi
+        base = certifi.where()
+        extra = []
+        if hasattr(ssl, 'enum_certificates'):
+            for store in ('ROOT', 'CA'):
+                try:
+                    for der, encoding, _trust in ssl.enum_certificates(store):
+                        if encoding == 'x509_asn':
+                            extra.append(ssl.DER_cert_to_PEM_cert(der))
+                except Exception:
+                    continue
+        if extra:
+            with open(base, encoding='ascii', errors='ignore') as f:
+                pem = f.read()
+            path = os.path.join(tempfile.gettempdir(), 'wrongbook_ca_bundle.pem')
+            with open(path, 'w', encoding='ascii') as f:
+                f.write(pem.rstrip() + '\n' + '\n'.join(extra))
+            _CA_BUNDLE = path
+    except Exception as e:
+        logger.info('合并系统证书失败，回退 certifi 内置证书: %s', e)
+    return _CA_BUNDLE
+
+
+def llm_post(url, **kwargs):
+    """调用大模型接口，把 SSL 校验失败翻译成可操作的中文提示。"""
+    try:
+        return requests.post(url, verify=llm_verify_path(), **kwargs)
+    except requests.exceptions.SSLError as e:
+        logger.warning('大模型接口 SSL 证书校验失败: %s', e)
+        host = url.split('/')[2] if '//' in url else url
+        raise RuntimeError(
+            f'连接 {host} 时 SSL 证书校验失败。'
+            '通常是因为校园网/公司网、代理软件或杀毒软件拦截了 HTTPS：'
+            '请先关闭代理或更换网络后重试；'
+            '若必须使用该网络，请把拦截工具的根证书导入 Windows 系统证书库后重启程序。'
+        ) from e
+
+
 def call_llm(prompt, json_mode=False):
     api_key = db.get_setting('llm_api_key', '')
     model = db.get_setting('llm_model', 'deepseek-chat')
@@ -441,7 +498,7 @@ def call_llm(prompt, json_mode=False):
         }
     if json_mode:
         payload['response_format'] = {'type': 'json_object'}
-    resp = requests.post(url, json=payload, headers={
+    resp = llm_post(url, json=payload, headers={
         'Content-Type': 'application/json',
         'Authorization': f'Bearer {api_key}'
     }, timeout=60)
@@ -469,7 +526,7 @@ def call_llm_stream(prompt):
             'temperature': 0.4,
             'stream': True
         }
-    resp = requests.post(url, json=payload, headers={
+    resp = llm_post(url, json=payload, headers={
         'Content-Type': 'application/json',
         'Authorization': f'Bearer {api_key}'
     }, stream=True, timeout=120)
@@ -946,8 +1003,10 @@ def api_ai_generate():
         return jsonify({'error': '知识点不存在'}), 404
     if mode == 'concept':
         prompt = f'''请针对知识点「{kp['name']}」生成概念回顾：
-1. 用 200 字左右概括核心概念和公式。
-2. 列出 3 个易错点。
+1. 总长度控制在 80～120 字以内，最多三行。
+2. 定义：一句话说明这个概念是什么。
+3. 公式：最多一条核心公式，没有则省略；保留必要的适用条件。
+4. 提醒：最多一句最关键的易错提醒。不要例题、推导过程、应用场景和重复解释。
 直接输出内容，不要多余说明。''' + MATH_STYLE
     elif mode == 'variant':
         count = min(max(count, 1), 5)
@@ -1038,8 +1097,10 @@ def api_ai_stream():
         return jsonify({'error': '知识点不存在'}), 404
     if mode == 'concept':
         prompt = f'''请针对知识点「{kp['name']}」生成概念回顾：
-1. 用 200 字左右概括核心概念和公式。
-2. 列出 3 个易错点。
+1. 总长度控制在 80～120 字以内，最多三行。
+2. 定义：一句话说明这个概念是什么。
+3. 公式：最多一条核心公式，没有则省略；保留必要的适用条件。
+4. 提醒：最多一句最关键的易错提醒。不要例题、推导过程、应用场景和重复解释。
 直接输出内容，不要多余说明。''' + MATH_STYLE
     elif mode == 'summary':
         prompt = f'''请把知识点「{kp['name']}」整理成一张极简复习卡片，总字数严格控制在 150 字以内：
@@ -1214,7 +1275,7 @@ def api_report_summary():
             'status_counts': status_counts,
             'added_30d': sum(item['added'] for item in trend),
             'wrong_reviews_30d': sum(item['wrong_reviews'] for item in trend),
-            'review_plans': db.review_plan_counts(),
+            'review_plans': db.review_plan_counts(subject_id),
             'reviews': db.review_stats(subject_id)
         },
         'weak_points': weak,
@@ -1362,6 +1423,12 @@ def api_add_question():
     body = request.get_json(force=True, silent=True) or {}
     return jsonify(db.add_question(body))
 
+@app.route('/api/questions/check_duplicate', methods=['POST'])
+def api_check_duplicate():
+    body = request.get_json(force=True, silent=True) or {}
+    return jsonify({'matches': db.similar_questions(
+        body.get('title_text', ''), body.get('subject_id'), body.get('exclude_id'))})
+
 @app.route('/api/questions/<int:qid>', methods=['GET'])
 def api_get_question(qid):
     q = db.get_question(qid)
@@ -1506,6 +1573,43 @@ def api_kp_feedback(qid):
     db.add_kp_feedback(qid, int(kp_id), action)
     return jsonify({'ok': True})
 
+def trace_point_details(question, item):
+    """模型只提出判断；原文证据和资料来源均由本地数据核对。"""
+    name = str(item.get('name') or '').strip()[:100]
+    point = next((point for point in db.list_kps(question['subject_id'])
+                  if point['subject_id'] == question['subject_id'] and point['name'] == name), None)
+    evidence = str(item.get('evidence') or '').strip()
+    fields = ('title_text', 'user_answer', 'correct_answer', 'analysis', 'mistake_reason')
+    verified = bool(evidence) and any(evidence in (question.get(field) or '') for field in fields)
+    sources = []
+    if point:
+        for resource in db.list_learning_resources(point['id']):
+            source = {key: resource.get(key, '') for key in ('title', 'page', 'content')}
+            # 只展示已保存的资料；拒绝把 javascript: 等链接交给页面执行。
+            url = resource.get('url') or ''
+            source['url'] = url if urlsplit(url).scheme.lower() in ('http', 'https') else ''
+            attachment = resource.get('attachment') or ''
+            source['attachment'] = attachment if attachment.startswith('/uploads/') else ''
+            sources.append(source)
+    try:
+        confidence = float(item.get('confidence') or 0)
+        confidence = confidence if 0 <= confidence <= 1 else 0
+    except (TypeError, ValueError):
+        confidence = 0
+    return {'name': name, 'reason': str(item.get('reason') or ''), 'confidence': confidence,
+            'evidence': evidence if verified else '', 'evidence_verified': verified,
+            'exists': bool(point), 'knowledge_point_id': point['id'] if point else None,
+            'sources': sources, 'knowledge_note': point['description'] if point else ''}
+
+
+@app.route('/api/questions/<int:qid>/trace/sources', methods=['GET'])
+def api_trace_sources(qid):
+    question = db.get_question(qid)
+    if not question:
+        return jsonify({'error': '错题不存在'}), 404
+    return jsonify(trace_point_details(question, {'name': request.args.get('name', '')}))
+
+
 @app.route('/api/questions/<int:qid>/trace', methods=['POST'])
 def api_question_trace(qid):
     q = db.get_question(qid)
@@ -1516,14 +1620,16 @@ def api_question_trace(qid):
     prompt = f'''请对下面这道错题做知识溯源，只返回 JSON，格式：
 {{
   "symptom": "错误表象，简短描述学生错在哪里",
-  "direct_points": [{{"name": "直接考查的知识点名称", "confidence": 0.9, "reason": "详细说明，包含判断依据和内容"}}],
-  "prerequisite_points": [{{"name": "前置知识点名称", "confidence": 0.8, "reason": "详细说明，包含判断依据和内容"}}],
+  "direct_points": [{{"name": "直接考查的知识点名称", "confidence": 0.9, "reason": "判断依据", "evidence": "从下方题目或作答中逐字摘取的相关原文"}}],
+  "prerequisite_points": [{{"name": "前置知识点名称", "confidence": 0.8, "reason": "判断依据", "evidence": "从下方题目或作答中逐字摘取的相关原文"}}],
   "root_cause": "最可能的根本原因",
   "path": ["错误表象", "直接知识点", "前置知识点", "根本原因"]
 }}
 直接知识点最多 3 个，前置知识点最多 3 个。
 name 必须是精简的知识点名称，控制在 12 个字以内，只写名称本身，不要写解释。
 详细解释、公式、判断依据全部写在 reason 里，后续会展示在知识点详情中。
+evidence 必须是下方输入中实际存在的连续原文，不要改写；没有证据则填空字符串。
+不要编造教材页码、网址或学习资料来源，学习资料由系统本地知识库提供。
 题目：{q['title_text']}
 正确答案：{q.get('correct_answer') or '未填写'}
 学生答案：{q.get('user_answer') or '未填写'}
@@ -1531,14 +1637,23 @@ name 必须是精简的知识点名称，控制在 12 个字以内，只写名�
 错因：{q.get('mistake_reason') or '无'}''' + MATH_STYLE
     try:
         parsed = json.loads(call_llm(prompt, json_mode=True))
+        if not isinstance(parsed, dict):
+            raise ValueError('模型返回的溯源格式不正确')
+        for field in ('symptom', 'root_cause'):
+            parsed[field] = str(parsed.get(field) or '')
+        path = parsed.get('path') or []
+        if not isinstance(path, list):
+            raise ValueError('模型返回的溯源路径格式不正确')
+        parsed['path'] = [str(step) for step in path]
+        for group in ('direct_points', 'prerequisite_points'):
+            items = parsed.get(group) or []
+            if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+                raise ValueError('模型返回的知识点格式不正确')
+            parsed[group] = [trace_point_details(q, item) for item in items[:3] if item.get('name')]
     except Exception as e:
         logger.warning('知识溯源调用失败: %s', e)
         return jsonify({'error': f'溯源失败：{e}'}), 500
     trace = db.add_trace(qid, json.dumps(parsed, ensure_ascii=False))
-    existing = {kp['name'] for kp in db.list_kps(q['subject_id'])}
-    for group in ('direct_points', 'prerequisite_points'):
-        for item in parsed.get(group, []):
-            item['exists'] = item.get('name') in existing
     parsed['trace_id'] = trace['id']
     parsed['question_id'] = qid
     return jsonify(parsed)
@@ -1550,6 +1665,15 @@ def api_question_trace_confirm(qid):
         return jsonify({'error': '错题不存在'}), 404
     body = request.get_json(force=True, silent=True) or {}
     points = body.get('points') or []
+    if not isinstance(points, list) or not 1 <= len(points) <= 6 or any(
+        not isinstance(item, dict) or not isinstance(item.get('name'), str)
+        or not item['name'].strip() or len(item['name'].strip()) > 100 for item in points
+    ):
+        return jsonify({'error': '请选择 1–6 个名称有效的知识点'}), 400
+    if not q['subject_id']:
+        return jsonify({'error': '请先为错题选择学科，再确认知识点'}), 400
+    links = list(q.get('knowledge_points') or [])
+    linked_ids = {point['id'] for point in links}
     nodes = [{
         'id': 'question',
         'type': 'question',
@@ -1562,9 +1686,15 @@ def api_question_trace_confirm(qid):
         edges.append({'from': 'question', 'to': 'symptom'})
     last_direct_ids = []
     for idx, item in enumerate(points):
-        name = (item.get('name') or '').strip()
-        if not name:
-            continue
+        detail = trace_point_details(q, item)
+        name = detail['name']
+        kid = detail['knowledge_point_id']
+        if not kid:
+            kid = db.add_kp(q['subject_id'], name, description=detail['reason'])['id']
+        if kid not in linked_ids:
+            links.append({'id': kid, 'confidence': detail['confidence'], 'is_auto': False})
+            linked_ids.add(kid)
+            db.add_kp_feedback(qid, kid, 'confirm')
         node_id = f"point-{idx}"
         is_prerequisite = item.get('group') == 'prerequisite_points'
         nodes.append({
@@ -1572,7 +1702,8 @@ def api_question_trace_confirm(qid):
             'type': 'prerequisite' if is_prerequisite else 'direct',
             'label': name,
             'detail': item.get('reason') or '',
-            'confidence': item.get('confidence', 0)
+            'confidence': detail['confidence'], 'evidence': detail['evidence'],
+            'sources': detail['sources'], 'knowledge_point_id': kid
         })
         edges.append({'from': 'symptom' if body.get('symptom') else 'question', 'to': node_id})
         if not is_prerequisite:
@@ -1587,6 +1718,7 @@ def api_question_trace_confirm(qid):
         'nodes': nodes,
         'edges': edges
     }
+    db.update_question(qid, {'knowledge_points': links})
     saved = db.save_mind_map(qid, json.dumps(map_data, ensure_ascii=False))
     return jsonify({'ok': True, 'mindmap': map_data, 'saved': saved})
 
@@ -1613,8 +1745,17 @@ def api_question_traces(qid):
 @app.route('/api/questions/<int:qid>/review', methods=['POST'])
 def api_review(qid):
     body = request.get_json(force=True, silent=True) or {}
-    db.add_review(qid, body.get('result', 0), body.get('note', ''))
-    return jsonify({'ok': True})
+    if not db.add_review(qid, body.get('result', 0), body.get('note', ''), body.get('attempt_text')):
+        return jsonify({'error': '错题不存在'}), 404
+    return jsonify({'ok': True, 'history': db.question_review_history(qid)})
+
+
+@app.route('/api/questions/<int:qid>/reviews', methods=['GET'])
+def api_review_history(qid):
+    history = db.question_review_history(qid)
+    if history is None:
+        return jsonify({'error': '错题不存在'}), 404
+    return jsonify(history)
 
 # weak analysis
 @app.route('/api/weak_points', methods=['GET'])
@@ -1767,16 +1908,255 @@ def api_save_settings():
     return jsonify({'ok': True})
 
 # ---------- backup ----------
+def backup_upload_fields(data):
+    for table, field in (('questions', 'title_image'), ('learning_resources', 'attachment')):
+        for row in data.get(table, []):
+            if isinstance(row, dict) and isinstance(row.get(field), str) and row[field].startswith('/uploads/'):
+                yield row, field
+
+
+def backup_upload_relative_path(reference):
+    relative = urlsplit(reference).path[len('/uploads/'):]
+    parts = relative.split('/')
+    if len(parts) not in (1, 2) or any(not part or part in ('.', '..') or '\\' in part or ':' in part for part in parts):
+        raise ValueError('备份包含不安全的附件路径')
+    if len(parts) == 2 and not re.fullmatch(r'u\d+', parts[0]):
+        raise ValueError('备份包含不安全的附件目录')
+    return relative
+
+
+def restore_package_uploads(data, archive):
+    prepared = {}
+    missing = set()
+    for row, field in backup_upload_fields(data):
+        reference = row[field]
+        if reference in prepared or reference in missing:
+            continue
+        relative = backup_upload_relative_path(reference)
+        archive_name = 'uploads/' + relative
+        if archive_name not in archive.namelist():
+            missing.add(reference)
+            continue
+        content = archive.read(archive_name)
+        extension = os.path.splitext(relative)[1].lower()
+        if extension not in ATTACHMENT_EXTS or not _matches_signature(content[:16], extension):
+            raise ValueError('备份附件类型或内容不正确')
+        prepared[reference] = (content, extension)
+    # 不使用 extractall；只读取实际被引用的附件，生成新文件名，避免路径穿越和覆盖。
+    mapping = {}
+    from werkzeug.datastructures import FileStorage
+    for reference, (content, extension) in prepared.items():
+        upload = FileStorage(stream=io.BytesIO(content), filename='restore' + extension)
+        _path, mapping[reference] = _store_upload(upload, extension, 'upload')
+    for row, field in backup_upload_fields(data):
+        if row[field] in mapping:
+            row[field] = mapping[row[field]]
+    return len(mapping), len(missing)
+
+
+# 导入预览仅保留服务进程内 15 分钟；令牌绑定用户，附件在最终确认前不写磁盘。
+_backup_import_previews = {}
+_backup_import_lock = threading.Lock()
+BACKUP_PREVIEW_TTL = 15 * 60
+
+
+def _backup_preview_summary(data):
+    fields = ('subjects', 'knowledge_points', 'questions', 'question_kp', 'review_logs',
+              'review_plans', 'learning_resources', 'ai_materials', 'knowledge_traces',
+              'mind_maps', 'kp_feedback', 'settings')
+    for name in fields:
+        if name in data and (not isinstance(data[name], list) or
+                             any(not isinstance(row, dict) for row in data[name])):
+            raise ValueError(f'备份中的「{name}」格式不正确')
+    for name in ('subjects', 'knowledge_points', 'questions'):
+        if any('id' not in row for row in data.get(name, [])):
+            raise ValueError(f'备份中的「{name}」缺少记录编号')
+    return {
+        'subjects': len(data.get('subjects', [])),
+        'knowledge_points': len(data.get('knowledge_points', [])),
+        'questions': len(data.get('questions', [])),
+        'review_logs': len(data.get('review_logs', [])),
+        'review_plans': len(data.get('review_plans', [])),
+        'learning_resources': len(data.get('learning_resources', [])),
+        'ai_materials': len(data.get('ai_materials', [])),
+    }
+
+
+def _parse_backup_package(raw, uid):
+    archive = None
+    if zipfile.is_zipfile(io.BytesIO(raw)):
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)) or len(names) > 10000:
+                raise ValueError('数据包包含重复文件或文件数量过多')
+            if sum(info.file_size for info in archive.infolist()) > MAX_UPLOAD_BYTES * 4:
+                raise ValueError('数据包解压后体积过大')
+            if 'data.json' in names:
+                data = json.loads(archive.read('data.json').decode('utf-8'))
+            elif 'data.db' in names:
+                with tempfile.NamedTemporaryFile(prefix='wrongbook-import-', suffix='.db', delete=False) as tmp:
+                    temp_path = tmp.name
+                    tmp.write(archive.read('data.db'))
+                try:
+                    data = db.read_sqlite_export(temp_path, uid)
+                finally:
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        pass
+            else:
+                raise ValueError('数据包内容不正确')
+    elif raw[:16].startswith(b'SQLite format 3'):
+        with tempfile.NamedTemporaryFile(prefix='wrongbook-import-', suffix='.db', delete=False) as tmp:
+            temp_path = tmp.name
+            tmp.write(raw)
+        try:
+            data = db.read_sqlite_export(temp_path, uid)
+        finally:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+    else:
+        data = json.loads(raw.decode('utf-8'))
+    if not isinstance(data, dict):
+        raise ValueError('备份内容必须是数据对象')
+    # 只接受程序当前导出的数据表，避免对用户数据产生不透明影响。
+    if not any(key in data for key in ('subjects', 'knowledge_points', 'questions')):
+        raise ValueError('备份缺少可识别的数据表')
+    _backup_preview_summary(data)
+    if zipfile.is_zipfile(io.BytesIO(raw)):
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            # 在预览中只验证附件并记录归档名，不解压、不落盘；确认后才生成新路径。
+            for row, field in backup_upload_fields(data):
+                relative = backup_upload_relative_path(row[field])
+                archive_name = 'uploads/' + relative
+                try:
+                    info = archive.getinfo(archive_name)
+                except KeyError:
+                    continue
+                if info.file_size > MAX_UPLOAD_BYTES:
+                    raise ValueError('备份附件超过单文件大小限制')
+                content = archive.read(archive_name)
+                extension = os.path.splitext(relative)[1].lower()
+                if extension not in ATTACHMENT_EXTS or not _matches_signature(content[:16], extension):
+                    raise ValueError('备份附件类型或内容不正确')
+    return data
+
+
+def _stage_backup_preview(uid, data, raw):
+    token = uuid.uuid4().hex
+    uploads = {}
+    if zipfile.is_zipfile(io.BytesIO(raw)):
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            archive_names = set(archive.namelist())
+            for row, field in backup_upload_fields(data):
+                reference = row[field]
+                if reference in uploads:
+                    continue
+                archive_name = 'uploads/' + backup_upload_relative_path(reference)
+                if archive_name in archive_names:
+                    content = archive.read(archive_name)
+                    uploads[reference] = content
+                # 预览会暂存在服务进程内存，附件总量与单次上传上限一致，避免放大内存占用。
+                if sum(len(content) for content in uploads.values()) > MAX_UPLOAD_BYTES:
+                    raise ValueError('预览附件总量超过限制，请拆分备份包后重试')
+    now = time.time()
+    with _backup_import_lock:
+        expired = [key for key, item in _backup_import_previews.items()
+                   if item['expires_at'] <= now]
+        for key in expired:
+            del _backup_import_previews[key]
+        if len(_backup_import_previews) >= 10:
+            raise ValueError('当前待确认的恢复预览较多，请先确认或取消已有预览')
+        _backup_import_previews[token] = {
+            'user_id': uid, 'data': data, 'uploads': uploads,
+            'expires_at': now + BACKUP_PREVIEW_TTL
+        }
+    return token, uploads
+
+
+def _commit_staged_backup(token, uid):
+    with _backup_import_lock:
+        item = _backup_import_previews.pop(token, None)
+    if not item or item['user_id'] != uid or item['expires_at'] <= time.time():
+        raise ValueError('预览已过期或不属于当前账号，请重新选择备份')
+    # 暂存对象不原位改写；事务失败时保留原始预览，用户可以再次确认。
+    data = json.loads(json.dumps(item['data']))
+    restored_uploads = missing_uploads = 0
+    mapping = {}
+    pending_files = []
+    for row, field in backup_upload_fields(data):
+        reference = row[field]
+        content = item['uploads'].get(reference)
+        if content is None:
+            missing_uploads += 1
+            continue
+        if reference not in mapping:
+            extension = os.path.splitext(urlsplit(reference).path)[1].lower()
+            filename = f"upload_{os.urandom(5).hex()}{extension}"
+            mapping[reference] = f"/uploads/u{uid}/{filename}"
+            pending_files.append((filename, content))
+            restored_uploads += 1
+    for row, field in backup_upload_fields(data):
+        if row[field] in mapping:
+            row[field] = mapping[row[field]]
+    try:
+        stats = db.import_user_data(uid, data)
+    except Exception as exc:
+        # 保留有效预览，且数据库事务已经回滚，用户可修复后再次提交。
+        if isinstance(exc, (ValueError, TypeError, KeyError)):
+            raise ValueError('备份数据结构不完整，未导入任何内容') from exc
+        with _backup_import_lock:
+            _backup_import_previews[token] = item
+        raise
+    target_dir = _user_upload_dir(uid)
+    try:
+        for filename, content in pending_files:
+            target_path = os.path.join(target_dir, filename)
+            with open(target_path, 'xb') as output:
+                output.write(content)
+    except OSError:
+        logger.exception('备份数据已导入，但附件写入失败')
+        stats['uploads'] = 0
+        stats['missing_uploads'] += len(pending_files)
+        # 清除刚刚写成功的部分文件，避免形成无法引用的孤儿附件。
+        for filename, _content in pending_files:
+            try:
+                os.remove(os.path.join(target_dir, filename))
+            except OSError:
+                pass
+    else:
+        stats['uploads'] = restored_uploads
+    stats['missing_uploads'] = stats.get('missing_uploads', 0) + missing_uploads
+    return stats
+
+
 @app.route('/api/backup/export', methods=['GET'])
 def api_export_package():
     uid = session.get('user_id')
-    payload = json.dumps(db.export_user_data(uid), ensure_ascii=False, indent=2).encode('utf-8')
+    data = db.export_user_data(uid)
+    payload = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
     sqlite_path = db.export_user_sqlite(uid)
     try:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
             zf.writestr('data.json', payload)
             zf.write(sqlite_path, 'data.db')
+            included = set()
+            upload_root = os.path.realpath(UPLOAD_DIR)
+            for row, field in backup_upload_fields(data):
+                relative = backup_upload_relative_path(row[field])
+                parts = relative.split('/')
+                if len(parts) == 2 and parts[0] != f'u{uid}':
+                    continue
+                full_path = os.path.realpath(os.path.join(upload_root, relative))
+                if not full_path.startswith(upload_root + os.sep) or not os.path.isfile(full_path):
+                    continue
+                archive_name = 'uploads/' + relative
+                if archive_name not in included:
+                    zf.write(full_path, archive_name)
+                    included.add(archive_name)
         buffer.seek(0)
         return send_file(
             buffer,
@@ -1793,46 +2173,38 @@ def api_export_package():
 @app.route('/api/backup/import', methods=['POST'])
 def api_import_package():
     uid = session.get('user_id')
+    body = request.get_json(force=True, silent=True) if request.is_json else None
+    if body and body.get('action') == 'confirm':
+        try:
+            stats = _commit_staged_backup(body.get('token', ''), uid)
+            return jsonify({'ok': True, 'stats': stats})
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        except Exception:
+            logger.exception('备份事务导入失败')
+            return jsonify({'error': '导入失败，数据已回滚；请检查备份文件后重试'}), 400
     if 'file' not in request.files:
         return jsonify({'error': '请选择备份数据包'}), 400
     raw = request.files['file'].read()
     try:
-        if zipfile.is_zipfile(io.BytesIO(raw)):
-            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-                names = zf.namelist()
-                if 'data.json' in names:
-                    data = json.loads(zf.read('data.json').decode('utf-8'))
-                elif 'data.db' in names:
-                    temp_path = os.path.join(UPLOAD_DIR, f'import_{os.urandom(5).hex()}.db')
-                    with open(temp_path, 'wb') as f:
-                        f.write(zf.read('data.db'))
-                    try:
-                        data = db.read_sqlite_export(temp_path, uid)
-                    finally:
-                        try:
-                            os.remove(temp_path)
-                        except OSError:
-                            pass
-                else:
-                    return jsonify({'error': '数据包内容不正确'}), 400
-        elif raw[:16].startswith(b'SQLite format 3'):
-            temp_path = os.path.join(UPLOAD_DIR, f'import_{os.urandom(5).hex()}.db')
-            with open(temp_path, 'wb') as f:
-                f.write(raw)
-            try:
-                data = db.read_sqlite_export(temp_path, uid)
-            finally:
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
-        else:
-            data = json.loads(raw.decode('utf-8'))
+        data = _parse_backup_package(raw, uid)
+        token, uploads = _stage_backup_preview(uid, data, raw)
     except Exception as e:
         logger.warning('备份包解析失败: %s', e)
         return jsonify({'error': f'备份解析失败：{e}'}), 400
-    stats = db.import_user_data(uid, data)
-    return jsonify({'ok': True, 'stats': stats})
+    summary = _backup_preview_summary(data)
+    summary['uploads'] = len(uploads)
+    available = set()
+    if zipfile.is_zipfile(io.BytesIO(raw)):
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            available = set(archive.namelist())
+    seen_missing = set()
+    for row, field in backup_upload_fields(data):
+        reference = row[field]
+        if 'uploads/' + backup_upload_relative_path(reference) not in available:
+            seen_missing.add(reference)
+    summary['missing_uploads'] = len(seen_missing)
+    return jsonify({'ok': True, 'preview': True, 'token': token, 'summary': summary})
 
 @app.route('/api/backup/export/json', methods=['GET'])
 def api_export_json():
@@ -1853,32 +2225,11 @@ def api_export_sqlite():
 
 @app.route('/api/backup/import/json', methods=['POST'])
 def api_import_json():
-    uid = session.get('user_id')
-    if 'file' not in request.files:
-        return jsonify({'error': '请选择 JSON 备份文件'}), 400
-    try:
-        data = json.loads(request.files['file'].read().decode('utf-8'))
-    except Exception as e:
-        return jsonify({'error': f'文件解析失败：{e}'}), 400
-    stats = db.import_user_data(uid, data)
-    return jsonify({'ok': True, 'stats': stats})
+    return api_import_package()
 
 @app.route('/api/backup/import/sqlite', methods=['POST'])
 def api_import_sqlite():
-    uid = session.get('user_id')
-    if 'file' not in request.files:
-        return jsonify({'error': '请选择 SQLite 备份文件'}), 400
-    path = os.path.join(UPLOAD_DIR, f'import_{os.urandom(5).hex()}.db')
-    request.files['file'].save(path)
-    try:
-        data = db.read_sqlite_export(path, uid)
-        stats = db.import_user_data(uid, data)
-        return jsonify({'ok': True, 'stats': stats})
-    finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+    return api_import_package()
 
 # upload
 @app.route('/api/upload_image', methods=['POST'])

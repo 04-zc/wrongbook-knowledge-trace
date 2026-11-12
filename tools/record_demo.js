@@ -39,8 +39,6 @@ const videoDir = process.env.VIDEO_DIR || 'output/playwright/video';
   await page.waitForTimeout(1600);
   await page.getByRole('button', { name: '树图' }).click();
   await page.waitForTimeout(1300);
-  await page.getByRole('button', { name: '旭日图' }).click();
-  await page.waitForTimeout(1300);
   await page.getByRole('button', { name: '分层导图' }).click();
   await page.waitForTimeout(1200);
   await page.getByRole('button', { name: '统计报表' }).click();

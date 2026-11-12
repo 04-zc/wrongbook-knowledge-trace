@@ -70,7 +70,7 @@ questions.append(db.add_question({
 }))
 db.add_review(questions[0]['id'], 0, '仍然做错')
 db.add_review(questions[1]['id'], 1, '订正完成')
-today = datetime.utcnow().date()
+today = datetime.now().date()
 db.add_review_plan(questions[0]['id'], today.isoformat(), '复习函数')
 db.add_review_plan(questions[3]['id'], (today + timedelta(days=1)).isoformat(), '复习数列')
 
