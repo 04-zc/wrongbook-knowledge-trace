@@ -23,6 +23,8 @@ import logging
 
 import db
 import report_export
+import image_utils
+import document_parser
 
 logger = logging.getLogger('wrongbook')
 if not logging.getLogger().handlers:
@@ -39,17 +41,19 @@ except Exception as e:
     PADDLE_AVAILABLE = False
 
 _ocr_cache = {}
+_ocr_lock = threading.RLock()
 def get_ocr():
-    lang = db.get_setting('ocr_lang', 'ch') or 'ch'
-    orientation = (db.get_setting('ocr_use_orientation', 'true') or 'true') == 'true'
-    key = (lang, orientation)
-    if key not in _ocr_cache and PADDLE_AVAILABLE:
-        try:
-            _ocr_cache[key] = PaddleOCR(use_textline_orientation=orientation, lang=lang)
-        except TypeError:
-            # PaddleOCR 2.x 使用旧参数
-            _ocr_cache[key] = PaddleOCR(use_angle_cls=orientation, lang=lang, show_log=False)
-    return _ocr_cache.get(key)
+    with _ocr_lock:
+        lang = db.get_setting('ocr_lang', 'ch') or 'ch'
+        orientation = (db.get_setting('ocr_use_orientation', 'true') or 'true') == 'true'
+        key = (lang, orientation)
+        if key not in _ocr_cache and PADDLE_AVAILABLE:
+            try:
+                _ocr_cache[key] = PaddleOCR(use_textline_orientation=orientation, lang=lang)
+            except TypeError:
+                # PaddleOCR 2.x 使用旧参数
+                _ocr_cache[key] = PaddleOCR(use_angle_cls=orientation, lang=lang, show_log=False)
+        return _ocr_cache.get(key)
 
 
 def ocr_enabled():
@@ -130,6 +134,71 @@ def _store_upload(file, ext, prefix):
     save_path = os.path.join(_user_upload_dir(uid), save_name)
     file.save(save_path)
     return save_path, f'/uploads/u{uid}/{save_name}'
+
+
+def _store_normalized_image(info, prefix='upload'):
+    """把已校验、已压缩的图片字节写入当前用户目录，返回 (路径, URL)。"""
+    uid = session.get('user_id')
+    if uid is None:
+        raise ValueError('请先登录')
+    save_name = f'{prefix}_{os.urandom(5).hex()}{info["ext"]}'
+    save_path = os.path.join(_user_upload_dir(uid), save_name)
+    with open(save_path, 'wb') as output:
+        output.write(info['data'])
+    return save_path, f'/uploads/u{uid}/{save_name}'
+
+
+def _normalize_uploaded_image(file, prefix='upload'):
+    raw = file.stream.read()
+    try:
+        file.stream.seek(0)
+    except Exception:
+        pass
+    info = image_utils.normalize_image(raw)
+    path, url = _store_normalized_image(info, prefix)
+    return info, path, url
+
+
+def _validated_owned_images(uid, value):
+    """校验导入/保存请求中的图片列表：最多 3 张、必须属于当前用户且文件有效。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value] if value.strip() else []
+    if not isinstance(value, (list, tuple)):
+        raise ValueError('图片列表格式不正确')
+    nonempty = [item for item in value if isinstance(item, str) and item.strip()]
+    if len(nonempty) > image_utils.MAX_IMAGES_PER_SECTION:
+        raise ValueError(f'每类图片最多 {image_utils.MAX_IMAGES_PER_SECTION} 张')
+    if uid is None:
+        raise ValueError('请先登录')
+    prefix = f'/uploads/u{int(uid)}/'
+    user_dir = os.path.realpath(_user_upload_dir(uid))
+    result = []
+    for ref in value:
+        if not isinstance(ref, str):
+            raise ValueError('图片地址格式不正确')
+        ref = ref.strip()
+        if not ref:
+            continue
+        path = urlsplit(ref).path
+        if not path.startswith(prefix):
+            raise ValueError('图片地址无效或不属于当前用户')
+        filename = path[len(prefix):]
+        if (not filename or '/' in filename or '\\' in filename or ':' in filename
+                or filename in ('.', '..')):
+            raise ValueError('图片地址无效')
+        disk_path = os.path.realpath(os.path.join(user_dir, filename))
+        if not disk_path.startswith(user_dir + os.sep) or not os.path.isfile(disk_path):
+            raise ValueError('图片文件不存在，请重新上传')
+        try:
+            image_utils.validate_stored_image(disk_path)
+        except image_utils.ImageValidationError as exc:
+            raise ValueError(str(exc)) from exc
+        normalized = prefix + filename
+        if normalized not in result:
+            result.append(normalized)
+    return result
 
 app = Flask(__name__, static_folder=STATIC_DIR, static_url_path='/static')
 app.config['JSON_AS_ASCII'] = False
@@ -665,23 +734,7 @@ MATH_STYLE = '''
 '''
 
 def split_questions(text):
-    text = (text or '').replace('\r\n', '\n').replace('\r', '\n')
-    text = re.sub(r'\n{3,}', '\n\n', text).strip()
-    if not text:
-        return []
-    matches = list(QUESTION_MARK.finditer(text))
-    parts = []
-    if matches:
-        starts = [m.start() for m in matches] + [len(text)]
-        for i in range(len(matches)):
-            seg = text[starts[i]:starts[i + 1]].strip()
-            seg = QUESTION_MARK.sub('', seg, count=1).strip()
-            if len(seg) >= 4:
-                parts.append(seg)
-    if not parts:
-        blocks = [b.strip() for b in re.split(r'\n\s*\n', text) if len(b.strip()) >= 6]
-        parts = blocks if blocks else ([text] if len(text) >= 6 else [])
-    return [{'title_text': p} for p in parts[:80]]
+    return document_parser.split_ocr_or_plain_text(text)
 
 def extract_docx_text(path):
     document = docx.Document(path)
@@ -695,29 +748,20 @@ def extract_docx_text(path):
 
 def extract_pdf_text(path):
     doc = pymupdf.open(path)
-    page_count = len(doc)
-    text = '\n'.join(page.get_text() for page in doc)
+    try:
+        page_count = len(doc)
+        text = '\n'.join(page.get_text() for page in doc)
+    finally:
+        doc.close()
     ocr_used = False
-    # 文本过少说明是扫描版，转图片走 OCR
-    if len(text.strip()) < max(10, page_count * 10):
+    # 文本过少或字符映射严重损坏时，转图片走 OCR；不再限制 OCR 页数。
+    needs_ocr = len(text.strip()) < max(10, page_count * 10) or document_parser.looks_garbled(text)
+    if needs_ocr:
         if ocr_enabled() and PADDLE_AVAILABLE:
             ocr_used = True
-            texts = []
-            for idx, page in enumerate(doc):
-                if idx >= 10:
-                    break
-                pix = page.get_pixmap(dpi=200)
-                img_path = os.path.join(UPLOAD_DIR, f'pdf_page_{os.urandom(3).hex()}.png')
-                pix.save(img_path)
-                try:
-                    texts.append(ocr_image(img_path))
-                finally:
-                    try:
-                        os.remove(img_path)
-                    except OSError:
-                        pass
-            text = '\n'.join(texts)
-    doc.close()
+            ocr_text = document_parser._pdf_ocr_text(path, ocr_image)
+            if ocr_text.strip():
+                text = ocr_text
     return text, ocr_used
 
 # ---------- routes ----------
@@ -937,28 +981,33 @@ def api_import_document():
     file = request.files['file']
     filename = file.filename or ''
     ext = os.path.splitext(filename)[1].lower()
-    if ext not in ('.pdf', '.docx'):
-        return jsonify({'error': '只支持 PDF、DOCX 文件；旧版 .doc 请先另存为 .docx'}), 400
+    if ext not in ('.pdf', '.docx', '.doc'):
+        return jsonify({'error': '只支持 PDF、DOCX、DOC 文件'}), 400
     if not _matches_signature(_file_head(file), ext):
         return jsonify({'error': '文件内容与扩展名不符，已拒绝上传'}), 400
     save_name = f"import_{os.urandom(4).hex()}{ext}"
     save_path = os.path.join(_user_upload_dir(session.get('user_id')), save_name)
     file.save(save_path)
     try:
-        if ext == '.pdf':
-            text, ocr_used = extract_pdf_text(save_path)
-            mode = 'OCR 识别' if ocr_used else '文本提取'
-        else:
-            text = extract_docx_text(save_path)
-            mode = '文本提取'
-        questions = split_questions(text)
+        parsed = document_parser.parse_document_file(
+            save_path,
+            ext,
+            lambda info: _store_normalized_image(info, 'upload')[1],
+            ocr_fn=ocr_image,
+            ocr_available=bool(ocr_enabled() and PADDLE_AVAILABLE)
+        )
+        questions = parsed['questions']
         return jsonify({
             'filename': filename,
-            'mode': mode,
+            'mode': parsed.get('mode', '文本提取'),
             'count': len(questions),
-            'questions': questions
+            'questions': questions,
+            'notices': parsed.get('notices', [])
         })
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
+        logger.exception('文件解析失败')
         return jsonify({'error': f'文件解析失败：{e}'}), 500
     finally:
         # 导入文件只用于本次解析，无论成功失败都不留在磁盘上
@@ -976,20 +1025,175 @@ def api_import_save():
         return jsonify({'error': '请选择学科'}), 400
     if not questions:
         return jsonify({'error': '没有可导入的题目'}), 400
-    saved = 0
+    uid = session.get('user_id')
+    prepared = []
     for item in questions:
-        title = (item.get('title_text') or '').strip()
-        if not title:
+        if not isinstance(item, dict):
             continue
-        db.add_question({
+        title = (item.get('title_text') or '').strip()
+        raw_title_images = item.get('title_images')
+        if raw_title_images is None:
+            raw_title_images = [item.get('title_image')] if item.get('title_image') else []
+        try:
+            title_images = _validated_owned_images(uid, raw_title_images)
+            answer_images = _validated_owned_images(uid, item.get('answer_images'))
+            analysis_images = _validated_owned_images(uid, item.get('analysis_images'))
+        except ValueError as exc:
+            return jsonify({'error': f'第 {len(prepared) + 1} 道题图片无效：{exc}'}), 400
+        options = item.get('options') or []
+        if not isinstance(options, list):
+            options = []
+        options = [str(option).strip() for option in options if str(option).strip()]
+        if not title and not title_images:
+            continue
+        prepared.append({
             'subject_id': subject_id,
             'title_text': title,
+            'title_images': title_images,
+            'answer_images': answer_images,
+            'analysis_images': analysis_images,
+            'options': options,
+            'correct_answer': (item.get('correct_answer') or '').strip(),
+            'analysis': (item.get('analysis') or '').strip(),
+            'user_answer': (item.get('user_answer') or '').strip(),
+            'mistake_reason': (item.get('mistake_reason') or '').strip(),
             'source': 'import',
             'status': 0,
             'knowledge_points': []
         })
+    if not prepared:
+        return jsonify({'error': '没有可导入的有效题目'}), 400
+    saved = 0
+    for payload in prepared:
+        db.add_question(payload)
         saved += 1
     return jsonify({'saved': saved})
+
+
+AI_IMPORT_CLEAN_MAX_ITEMS = 10
+AI_IMPORT_CLEAN_MAX_CHARS = 30000
+AI_IMPORT_SCORE_MARK = re.compile(r'[（(]\s*(?:共\s*)?\d+(?:\.\d+)?\s*分\s*[）)]')
+
+
+def _parse_ai_clean_items(reply):
+    text = (reply or '').strip()
+    text = re.sub(r'^\s*```(?:json)?\s*|\s*```\s*$', '', text, flags=re.I | re.S)
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        start, end = text.find('{'), text.rfind('}')
+        if start == -1 or end <= start:
+            start, end = text.find('['), text.rfind(']')
+            if start == -1 or end <= start:
+                raise ValueError('AI 返回内容不是有效 JSON')
+        data = json.loads(text[start:end + 1])
+    if isinstance(data, dict):
+        data = data.get('items') or data.get('questions')
+    if not isinstance(data, list):
+        raise ValueError('AI 返回内容缺少题目列表')
+    return data
+
+
+@app.route('/api/import/ai_clean', methods=['POST'])
+def api_import_ai_clean():
+    body = request.get_json(force=True, silent=True) or {}
+    questions = body.get('questions')
+    if not isinstance(questions, list) or not questions:
+        return jsonify({'error': '请先勾选需要整理的题目'}), 400
+    if len(questions) > AI_IMPORT_CLEAN_MAX_ITEMS:
+        return jsonify({'error': f'为避免等待过久，单次最多 AI 整理 {AI_IMPORT_CLEAN_MAX_ITEMS} 道题'}), 400
+    if not (db.get_setting('llm_api_key', '') or '').strip():
+        return jsonify({'error': '请先配置大模型 API Key，再使用 AI 整理'}), 400
+    prepared = []
+    total_chars = 0
+    for position, item in enumerate(questions):
+        if not isinstance(item, dict):
+            continue
+        index = item.get('index', position)
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            index = position
+        options = item.get('options') if isinstance(item.get('options'), list) else []
+        clean = {
+            'index': index,
+            'title_text': str(item.get('title_text') or '')[:6000],
+            'options': [str(option)[:500] for option in options if str(option).strip()][:8],
+            'correct_answer': str(item.get('correct_answer') or '')[:8000],
+            'analysis': str(item.get('analysis') or '')[:8000],
+        }
+        total_chars += sum(len(value) for value in clean.values() if isinstance(value, str))
+        total_chars += sum(len(option) for option in clean['options'])
+        prepared.append(clean)
+    if not prepared:
+        return jsonify({'error': '没有可整理的题目'}), 400
+    if total_chars > AI_IMPORT_CLEAN_MAX_CHARS:
+        return jsonify({'error': '选中的题目文字过多，请减少题数后再试'}), 400
+
+    prompt = (
+        '你是试卷题目校对助手。下面是从 PDF/Word 自动拆出的题目草稿，可能混有卷头、答案表、'
+        '图号说明、评分标记（如“（2分）”）以及因 PDF 排版被拆散的公式字符。\n'
+        '请只做清理和重组：\n'
+        '1. 删除题干中混入的卷名、答案标准、题号表、图号说明、分值标记等无关内容；\n'
+        '2. 选项整理成字符串数组，保留选项字母；\n'
+        '3. correct_answer 放简短明确的答案；若原文是一整段解题过程，把过程放到 analysis，'
+        '并尽量从原文中提取最终结果放到 correct_answer；\n'
+        '4. 把被 PDF 拆开的公式尽量合并成普通可读文本，可使用 Unicode 数学符号，不要用 LaTeX；\n'
+        '5. 绝对不要新增题目中没有的信息、不要改变题意、不要编造答案；不确定的公式保持原样；\n'
+        '6. 必须输出 JSON 对象：{"items":[{"index":原index,"title_text":"...","options":["..."],'
+        '"correct_answer":"...","analysis":"..."}]}，每个输入 index 都要返回一次。\n'
+        '题目草稿：' + json.dumps(prepared, ensure_ascii=False)
+    )
+    try:
+        reply = call_llm(prompt, json_mode=True)
+        raw_items = _parse_ai_clean_items(reply)
+    except Exception as exc:
+        logger.warning('AI 导入整理失败: %s', exc)
+        return jsonify({'error': f'AI 整理失败：{exc}'}), 502
+
+    by_index = {item['index']: item for item in prepared}
+    results = []
+    for position, raw in enumerate(raw_items):
+        if not isinstance(raw, dict):
+            continue
+        index = raw.get('index', position)
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            index = position
+        original = by_index.get(index)
+        if original is None:
+            if position < len(prepared):
+                original = prepared[position]
+                index = original['index']
+            else:
+                continue
+        title = str(raw.get('title_text') or '').strip()
+        if not title:
+            title = original['title_text']
+        answer = str(raw.get('correct_answer') or '').strip()
+        analysis = str(raw.get('analysis') or '').strip()
+        # 即使模型漏删，也再兜底清除一次分值标记。
+        answer = AI_IMPORT_SCORE_MARK.sub('', answer).strip()
+        analysis = AI_IMPORT_SCORE_MARK.sub('', analysis).strip()
+        raw_options = raw.get('options')
+        if isinstance(raw_options, list):
+            options = [str(option).strip() for option in raw_options if str(option).strip()][:8]
+        else:
+            options = original['options']
+        if not title and not answer and not analysis and not options:
+            continue
+        results.append({
+            'index': index,
+            'title_text': title[:12000],
+            'options': [option[:1000] for option in options],
+            'correct_answer': answer[:12000],
+            'analysis': analysis[:12000],
+        })
+    if not results:
+        return jsonify({'error': 'AI 返回内容无法解析，请稍后重试'}), 502
+    return jsonify({'ok': True, 'items': results})
+
 
 # ---------- ai materials ----------
 @app.route('/api/ai/generate', methods=['POST'])
@@ -1245,42 +1449,13 @@ def api_trend():
 def api_priority():
     subject_id = request.args.get('subject_id', type=int)
     rows = [kp for kp in db.weak_analysis(subject_id=subject_id, top_n=10) if kp.get('question_count')]
-    result = []
-    for kp in rows:
-        score = kp.get('weak_index', 0)
-        if score >= 7:
-            level, action = '高', '优先复习：先回顾概念，再做变式练习'
-        elif score >= 4:
-            level, action = '中', '安排近期复习：重做错题并总结方法'
-        else:
-            level, action = '低', '保持巩固：定期快速回顾'
-        result.append({**kp, 'priority': level, 'suggestion': action})
-    return jsonify(result)
+    return jsonify(report_export.priority_rows(rows))
 
 @app.route('/api/reports/summary', methods=['GET'])
 def api_report_summary():
-    subject_id = request.args.get('subject_id', type=int)
-    questions = db.list_questions(subject_id=subject_id)
-    status_counts = {0: 0, 1: 0, 2: 0, 3: 0}
-    for q in questions:
-        status_counts[q.get('status', 0)] = status_counts.get(q.get('status', 0), 0) + 1
-    trend = db.trend_data(subject_id=subject_id, days=30)
-    weak = [item for item in db.weak_analysis(subject_id=subject_id, top_n=10) if item.get('question_count')]
-    return jsonify({
-        'subject_id': subject_id,
-        'totals': {
-            'subjects': len([s for s in db.list_subjects() if not subject_id or s['id'] == subject_id]),
-            'knowledge_points': len(db.list_kps(subject_id)),
-            'questions': len(questions),
-            'status_counts': status_counts,
-            'added_30d': sum(item['added'] for item in trend),
-            'wrong_reviews_30d': sum(item['wrong_reviews'] for item in trend),
-            'review_plans': db.review_plan_counts(subject_id),
-            'reviews': db.review_stats(subject_id)
-        },
-        'weak_points': weak,
-        'trend': trend
-    })
+    data = report_export.collect_report(request.args.get('subject_id', type=int))
+    return jsonify({'subject_id': data['subject_id'], 'totals': {**data['totals'], 'review_plans': data['totals']['plans']},
+                    'weak_points': data['weak'], 'priority': data['priority'], 'trend': data['trend']})
 
 @app.route('/api/reports/export/word', methods=['GET'])
 def api_export_report_word():
@@ -1381,6 +1556,12 @@ def api_upload_attachment():
     ext, error = validate_upload(file, ATTACHMENT_EXTS, '附件只支持图片、PDF 或 Word 文档')
     if error:
         return jsonify({'error': error}), 400
+    if ext in IMAGE_EXTS:
+        try:
+            _info, _path, url = _normalize_uploaded_image(file, 'attach')
+        except image_utils.ImageValidationError as exc:
+            return jsonify({'error': str(exc)}), 400
+        return jsonify({'url': url, 'filename': os.path.basename(url)})
     _path, url = _store_upload(file, ext, 'attach')
     return jsonify({'url': url, 'filename': file.filename})
 
@@ -1580,7 +1761,9 @@ def trace_point_details(question, item):
                   if point['subject_id'] == question['subject_id'] and point['name'] == name), None)
     evidence = str(item.get('evidence') or '').strip()
     fields = ('title_text', 'user_answer', 'correct_answer', 'analysis', 'mistake_reason')
-    verified = bool(evidence) and any(evidence in (question.get(field) or '') for field in fields)
+    matches = [field for field in fields if evidence and evidence in (question.get(field) or '')]
+    verified = bool(matches)
+    source_field = matches[0] if len(matches) == 1 else 'input'
     sources = []
     if point:
         for resource in db.list_learning_resources(point['id']):
@@ -1598,6 +1781,7 @@ def trace_point_details(question, item):
         confidence = 0
     return {'name': name, 'reason': str(item.get('reason') or ''), 'confidence': confidence,
             'evidence': evidence if verified else '', 'evidence_verified': verified,
+            'evidence_source': source_field if verified else None,
             'exists': bool(point), 'knowledge_point_id': point['id'] if point else None,
             'sources': sources, 'knowledge_note': point['description'] if point else ''}
 
@@ -1629,6 +1813,7 @@ def api_question_trace(qid):
 name 必须是精简的知识点名称，控制在 12 个字以内，只写名称本身，不要写解释。
 详细解释、公式、判断依据全部写在 reason 里，后续会展示在知识点详情中。
 evidence 必须是下方输入中实际存在的连续原文，不要改写；没有证据则填空字符串。
+所有错因均以可能性表述。没有学生作答时只解释可能考查的知识点，symptom、root_cause 和 path 留空。
 不要编造教材页码、网址或学习资料来源，学习资料由系统本地知识库提供。
 题目：{q['title_text']}
 正确答案：{q.get('correct_answer') or '未填写'}
@@ -1653,6 +1838,10 @@ evidence 必须是下方输入中实际存在的连续原文，不要改写；�
     except Exception as e:
         logger.warning('知识溯源调用失败: %s', e)
         return jsonify({'error': f'溯源失败：{e}'}), 500
+    parsed['has_answer'] = bool((q.get('user_answer') or '').strip())
+    if not any(p['evidence_source'] == 'user_answer' for group in ('direct_points', 'prerequisite_points')
+               for p in parsed[group]):
+        parsed.update(symptom='', root_cause='', path=[])
     trace = db.add_trace(qid, json.dumps(parsed, ensure_ascii=False))
     parsed['trace_id'] = trace['id']
     parsed['question_id'] = qid
@@ -1682,7 +1871,7 @@ def api_question_trace_confirm(qid):
     }]
     edges = []
     if body.get('symptom'):
-        nodes.append({'id': 'symptom', 'type': 'symptom', 'label': '错误表象', 'detail': body['symptom']})
+        nodes.append({'id': 'symptom', 'type': 'symptom', 'label': 'AI 推测的错误步骤', 'detail': body['symptom']})
         edges.append({'from': 'question', 'to': 'symptom'})
     last_direct_ids = []
     for idx, item in enumerate(points):
@@ -1709,7 +1898,7 @@ def api_question_trace_confirm(qid):
         if not is_prerequisite:
             last_direct_ids.append(node_id)
     if body.get('root_cause'):
-        nodes.append({'id': 'root-cause', 'type': 'root', 'label': '根本原因', 'detail': body['root_cause']})
+        nodes.append({'id': 'root-cause', 'type': 'root', 'label': '可能的根因', 'detail': body['root_cause']})
         for node_id in (last_direct_ids or ['symptom' if body.get('symptom') else 'question']):
             edges.append({'from': node_id, 'to': 'root-cause'})
     map_data = {
@@ -1745,7 +1934,7 @@ def api_question_traces(qid):
 @app.route('/api/questions/<int:qid>/review', methods=['POST'])
 def api_review(qid):
     body = request.get_json(force=True, silent=True) or {}
-    if not db.add_review(qid, body.get('result', 0), body.get('note', ''), body.get('attempt_text')):
+    if not db.add_review(qid, body.get('result', 0), body.get('note', ''), body.get('attempt_text'), body.get('plan_id')):
         return jsonify({'error': '错题不存在'}), 404
     return jsonify({'ok': True, 'history': db.question_review_history(qid)})
 
@@ -1913,6 +2102,46 @@ def backup_upload_fields(data):
         for row in data.get(table, []):
             if isinstance(row, dict) and isinstance(row.get(field), str) and row[field].startswith('/uploads/'):
                 yield row, field
+    # 多图字段以 JSON 数组存储；用列表对象 + 下标作为可赋值的行/字段对，
+    # 调用方仍然只需读写 row[field]。
+    for row in data.get('questions', []):
+        if not isinstance(row, dict):
+            continue
+        for field in ('title_images', 'answer_images', 'analysis_images'):
+            value = row.get(field)
+            if isinstance(value, str):
+                try:
+                    value = json.loads(value)
+                except (TypeError, ValueError):
+                    value = []
+                row[field] = value
+            if not isinstance(value, list):
+                continue
+            for index, reference in enumerate(value):
+                if isinstance(reference, str) and reference.startswith('/uploads/'):
+                    yield value, index
+
+
+def _backup_upload_content(reference, content, normalize_images=False):
+    """校验备份归档中的附件；图片按需规范化，低分辨率/损坏图片拒绝导入。"""
+    relative = backup_upload_relative_path(reference)
+    extension = os.path.splitext(relative)[1].lower()
+    if extension not in ATTACHMENT_EXTS or not _matches_signature(content[:16], extension):
+        raise ValueError('备份附件类型或内容不正确')
+    if extension in IMAGE_EXTS:
+        try:
+            info = image_utils.inspect_image(content)
+        except image_utils.ImageValidationError as exc:
+            raise ValueError(f'备份中的图片无效：{exc}') from exc
+        if normalize_images and (max(info['width'], info['height']) > image_utils.MAX_STORED_SIDE
+                                 or len(content) > image_utils.MAX_STORED_BYTES):
+            try:
+                normalized = image_utils.normalize_image(content)
+            except image_utils.ImageValidationError as exc:
+                raise ValueError(f'备份中的图片无效：{exc}') from exc
+            return normalized['data'], normalized['ext']
+        return content, extension
+    return content, extension
 
 
 def backup_upload_relative_path(reference):
@@ -1937,10 +2166,7 @@ def restore_package_uploads(data, archive):
         if archive_name not in archive.namelist():
             missing.add(reference)
             continue
-        content = archive.read(archive_name)
-        extension = os.path.splitext(relative)[1].lower()
-        if extension not in ATTACHMENT_EXTS or not _matches_signature(content[:16], extension):
-            raise ValueError('备份附件类型或内容不正确')
+        content, extension = _backup_upload_content(reference, archive.read(archive_name), normalize_images=True)
         prepared[reference] = (content, extension)
     # 不使用 extractall；只读取实际被引用的附件，生成新文件名，避免路径穿越和覆盖。
     mapping = {}
@@ -2038,9 +2264,7 @@ def _parse_backup_package(raw, uid):
                 if info.file_size > MAX_UPLOAD_BYTES:
                     raise ValueError('备份附件超过单文件大小限制')
                 content = archive.read(archive_name)
-                extension = os.path.splitext(relative)[1].lower()
-                if extension not in ATTACHMENT_EXTS or not _matches_signature(content[:16], extension):
-                    raise ValueError('备份附件类型或内容不正确')
+                _backup_upload_content(row[field], content)
     return data
 
 
@@ -2093,7 +2317,7 @@ def _commit_staged_backup(token, uid):
             missing_uploads += 1
             continue
         if reference not in mapping:
-            extension = os.path.splitext(urlsplit(reference).path)[1].lower()
+            content, extension = _backup_upload_content(reference, content, normalize_images=True)
             filename = f"upload_{os.urandom(5).hex()}{extension}"
             mapping[reference] = f"/uploads/u{uid}/{filename}"
             pending_files.append((filename, content))
@@ -2244,8 +2468,17 @@ def api_upload_image():
     )
     if error:
         return jsonify({'error': error}), 400
-    _path, url = _store_upload(file, ext, 'upload')
-    return jsonify({'url': url, 'filename': os.path.basename(url)})
+    try:
+        info, _path, url = _normalize_uploaded_image(file, 'upload')
+    except image_utils.ImageValidationError as exc:
+        return jsonify({'error': str(exc)}), 400
+    return jsonify({
+        'url': url,
+        'filename': os.path.basename(url),
+        'width': info['width'],
+        'height': info['height'],
+        'resized': info['resized']
+    })
 
 # ---------- 孤儿图片清理 ----------
 # 两步式：先扫描预览，用户确认后再提交要删的路径。
@@ -2295,6 +2528,11 @@ def _human_size(num):
     return f'{value:.1f} GB'
 
 def ocr_image(image_path):
+    with _ocr_lock:
+        return _ocr_image_locked(image_path)
+
+
+def _ocr_image_locked(image_path):
     ocr = get_ocr()
     # PaddleOCR 2.x 用 ocr()，3.x 用 predict()
     if hasattr(ocr, 'predict'):
@@ -2354,7 +2592,10 @@ def api_ocr():
         return jsonify({'error': 'OCR 已在设置中关闭'}), 400
     if not PADDLE_AVAILABLE:
         return jsonify({'error': 'PaddleOCR not installed'}), 503
-    save_path, url = _store_upload(file, ext, 'ocr')
+    try:
+        _info, save_path, url = _normalize_uploaded_image(file, 'ocr')
+    except image_utils.ImageValidationError as exc:
+        return jsonify({'error': str(exc)}), 400
     try:
         text = ocr_image(save_path)
         return jsonify({
@@ -2370,7 +2611,69 @@ def api_ocr():
             pass
         return jsonify({'error': str(e)}), 500
 
+def parse_verification_paper(file):
+    ext = os.path.splitext(file.filename or '')[1].lower()
+    if ext not in ('.pdf', '.docx', '.doc') or not _matches_signature(_file_head(file), ext):
+        raise ValueError('请选择原始 PDF、DOCX 或 DOC 试卷')
+    raw = file.read()
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, 'paper' + ext)
+        with open(path, 'wb') as out:
+            out.write(raw)
+        parsed = document_parser.parse_document_file(
+            path,
+            ext,
+            lambda info: '',
+            ocr_fn=ocr_image,
+            ocr_available=bool(ocr_enabled() and PADDLE_AVAILABLE)
+        )
+    return parsed['questions'], raw
+
+
+def generate_verification_variant(q, profile, cause):
+    profile = profile or {}
+    region = '、'.join(part for part in (profile.get('province'), profile.get('city')) if part)
+    stage_grade = ' '.join(part for part in (profile.get('stage'), profile.get('grade')) if part)
+    if not stage_grade:
+        stage_grade = '请根据原题自动判断合适的学段和年级'
+    scope = profile.get('scope') or '请根据原题自动判断所需的已学范围和章节'
+    exam = profile.get('exam') or '请根据原题自动判断合适的目标考试'
+    difficulty = profile.get('difficulty') or '请参考原题难度自行判断'
+    region_hint = (
+        f'地区偏好（选填）：{region}。可结合该地区常见题型命题，但不要声称题目来自某份试卷。'
+        if region else '未指定地区，请按全国通用学习情境命题。'
+    )
+    prompt = f"""围绕这条具体错因生成一道全新变式验证题：{cause}。
+学科：{q['subject_name']}。{region_hint}
+学段年级：{stage_grade}；已学范围：{scope}；目标考试：{exam}；原题难度：{difficulty}。
+请先根据原题内容、错因和知识点自动判断适合的学段、年级、难度与范围，不要要求用户额外填写这些信息。
+原题：{q['title_text']}。改变题境，不能只改数值。解题必须实际经过指定步骤。
+不要引用或声称来自任何地区、年份或试卷。只输出 JSON：
+{{"questions":[{{"question":"独立题干","answer":"参考答案","analysis":"实际使用该步骤的完整解析"}}]}}""" + MATH_STYLE
+    try:
+        item = json.loads(call_llm(prompt, json_mode=True))['questions'][0]
+        values = verification.fields(item, 'question answer analysis')
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise ValueError('生成结果不完整，请重试') from exc
+    return dict(title_text=values['question'], correct_answer=values['answer'], analysis=values['analysis'])
+
+
+import verification
+verification.register(app, parse_verification_paper, generate_verification_variant)
+
 if __name__ == '__main__':
     db.init_db()
     port = int(os.environ.get('PORT', 5000))
+    if os.environ.get('WRONGBOOK_URLS_SHOWN') == '1':
+        def omit_auto_detected_urls(record):
+            # The launcher already printed the physical adapter URLs. Werkzeug
+            # guesses from the default route, which may point to a VPN.
+            message = record.getMessage()
+            if '* Running on http://' in message:
+                record.msg = '\n'.join(line for line in message.splitlines()
+                                       if '* Running on http://' not in line)
+                record.args = ()
+            return bool(record.msg)
+
+        logging.getLogger('werkzeug').addFilter(omit_auto_detected_urls)
     app.run(host='0.0.0.0', port=port, debug=False)

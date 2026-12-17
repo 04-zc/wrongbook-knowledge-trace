@@ -143,15 +143,32 @@ function emptyForm() {
         subject_id: null,
         title_text: '',
         title_image: '',
+        title_images: [],
         options: [],
         user_answer: '',
         correct_answer: '',
+        answer_images: [],
         analysis: '',
+        analysis_images: [],
         mistake_reason: '',
         source: 'manual',
         status: 0,
         knowledge_points: []
     };
+}
+
+const FORM_IMAGE_FIELDS = ['title_images', 'answer_images', 'analysis_images'];
+
+function cleanImageList(value) {
+    if (!Array.isArray(value)) return [];
+    const result = [];
+    for (const item of value) {
+        if (typeof item === 'string' && item.trim() && !result.includes(item.trim())) {
+            result.push(item.trim());
+        }
+        if (result.length >= 3) break;
+    }
+    return result;
 }
 
 function localDateString(date = new Date()) {
@@ -165,7 +182,9 @@ function entryDraftForm(value) {
     // 只保存录入字段，避免把账号信息、接口状态或弹窗数据写入浏览器草稿。
     const form = emptyForm();
     for (const key of Object.keys(form)) {
-        if (key === 'options' || key === 'knowledge_points') {
+        if (FORM_IMAGE_FIELDS.includes(key)) {
+            form[key] = cleanImageList(value[key]);
+        } else if (key === 'options' || key === 'knowledge_points') {
             form[key] = Array.isArray(value[key]) ? JSON.parse(JSON.stringify(value[key])) : [];
         } else if (key === 'subject_id') {
             form[key] = Number.isInteger(value[key]) ? value[key] : null;
@@ -175,6 +194,11 @@ function entryDraftForm(value) {
             form[key] = typeof value[key] === 'string' ? value[key] : form[key];
         }
     }
+    // 兼容只保存了 title_image 的旧草稿。
+    if (!form.title_images.length && typeof value.title_image === 'string' && value.title_image.trim()) {
+        form.title_images = [value.title_image.trim()];
+    }
+    if (form.title_images.length) form.title_image = form.title_images[0];
     if (Number.isInteger(value.id) && value.id > 0) form.id = value.id;
     if (typeof value.expected_updated_at === 'string') form.expected_updated_at = value.expected_updated_at;
     return form;
@@ -182,7 +206,8 @@ function entryDraftForm(value) {
 
 function entryDraftHasContent(form) {
     return ['title_text', 'title_image', 'user_answer', 'correct_answer', 'analysis', 'mistake_reason']
-        .some(key => (form[key] || '').trim()) || form.options.length > 0 || form.knowledge_points.length > 0;
+        .some(key => (form[key] || '').trim()) || form.options.length > 0 || form.knowledge_points.length > 0
+        || FORM_IMAGE_FIELDS.some(key => Array.isArray(form[key]) && form[key].length > 0);
 }
 
 function emptyReviewSession() {
@@ -231,13 +256,14 @@ const appOptions = {
             // 学科设置弹窗状态
             showAddSubjectModal: false,
             newSubjectName: '',
+            dirSearchCollapsed: {},
+            subjectQuery: '', subjectPickerOpen: false, dirMenuOpen: false, dirMenuNode: null,
+            dirAdding: false, dirSaving: false,
             addSubjectError: '',
             showDeleteSubjectModal: false,
             pendingDeleteSubject: null,
             pendingDeleteQuestionCount: 0,
             deletingSubject: false,
-            showKpManager: false,
-            reopenKpManagerAfterDetail: false,
             // 统一样式的确认框 / 提示框（替代浏览器原生 confirm/alert）
             dialog: {
                 show: false,
@@ -265,12 +291,11 @@ const appOptions = {
                 { key: 'dashboard', label: '首页', icon: 'layout-dashboard', group: '学习', hint: '今日概览与最近动态' },
                 { key: 'input', label: '错题录入', icon: 'square-pen', group: '学习', hint: '手动录入、拍照识别、文档导入' },
                 { key: 'library', label: '错题库', icon: 'book-open', group: '学习', hint: '筛选、编辑与批量管理错题' },
+                { key: 'settings', label: '学科与知识点', icon: 'folder-tree', group: '学习', hint: '按学科整理章节、知识点和资料' },
+                { key: 'analysis', label: '学习分析', icon: 'chart-no-axes-column', group: '学习', hint: '查看学习概览、薄弱点与复习建议' },
                 { key: 'review', label: '复习模式', icon: 'calendar-check', group: '学习', hint: '今日推荐与复习计划' },
-                { key: 'weak', label: '薄弱分析', icon: 'chart-no-axes-column', group: '分析', hint: '薄弱指数与错误趋势' },
                 { key: 'graph', label: '知识图谱', icon: 'network', group: '分析', hint: '分层导图与树图' },
-                { key: 'report', label: '统计报表', icon: 'file-chart-column', group: '分析', hint: '汇总统计与 Word / PDF 导出' },
                 { key: 'trash', label: '回收站', icon: 'trash-2', group: '管理', hint: '恢复或彻底删除错题' },
-                { key: 'settings', label: '学科设置', icon: 'folder-cog', group: '管理', hint: '学科与知识点目录' }
             ],
             subjects: [],
             knowledgePoints: [],
@@ -285,8 +310,9 @@ const appOptions = {
             filterStorageError: '',
             trashMode: false,
             trashQuestions: [],
-            weakPoints: [],
-            kpTree: [],
+            homeWeakPoints: [],
+            analysisTab: 'overview',
+            analysisError: '',
             settings: {
                 llm_api_key: '',
                 llm_model: 'deepseek-chat',
@@ -309,13 +335,8 @@ const appOptions = {
             batchStatus: 0,
             batchAction: '',
             batchKpModal: { show: false, selected: [] },
-            weakFilter: { subject_id: null },
+            analysisFilter: { subject_id: null },
             weakShowAll: false,
-            weakExpandedIds: [],
-            weakActionId: null,
-            weakKpName: '',
-            weakParentId: null,
-            showWeakKpModal: false,
             reviewFilter: { subject_id: null },
             reviewAdvice: '',
             reviewKps: [],
@@ -327,12 +348,14 @@ const appOptions = {
             reviewAiContent: '',
             reviewAiLoading: false,
             reviewShowAnswer: false,
+            reviewShortcutHintVisible: false,
             reviewAttemptText: '',
             reviewRecorded: false,
             reviewSaving: false,
             reviewHistory: null,
             reviewHistoryError: '',
             reviewSession: emptyReviewSession(),
+            planOpening: false,
             reviewLoading: false,
             reviewPlans: [],
             reviewPlanCounts: { today: 0, overdue: 0, total: 0 },
@@ -349,10 +372,7 @@ const appOptions = {
             graphError: '',
             graphMobileParent: null,
             graphMobilePath: [],
-            reportFilter: { subject_id: null },
             reportData: null,
-            trendData: [],
-            priorityData: [],
             graphDetail: {
                 show: false, kp: null, path: '', materials: [], aiContent: '', aiLoading: false,
                 resources: [],
@@ -389,14 +409,19 @@ const appOptions = {
             editSaving: false,
             showEditModal: false,
             importLoading: false,
+            aiImportCleanLoading: false,
             importMessage: '',
-            importPreview: [],
+            importPreview: [], verificationFile:null, verificationImport:false, paperMeta:{},
+            verifySetup:null, verificationHistory:[], verificationBusy:false,
             backupImportPreview: null,
             backupImportLoading: false,
             backupImportFile: null,
             aiLoading: false,
             aiCancelController: null,
             ocrCancelController: null,
+            // 记录当前拍照识题流程自动写入的图片与 OCR 文本，重拍/返回/重选时只撤销这部分，
+            // 不用手动清空整张表单，也不会误删用户后来补充的答案或解析。
+            ocrSession: { image: '', text: '', beforeText: null },
             mindMapDirty: false,
             mindMapSaving: false,
             showOnboarding: false,
@@ -468,7 +493,7 @@ const appOptions = {
         },
         // 录入页第二步显示当前正在用哪种方式，替代原来重复的页面标题
         inputModeLabel() {
-            const map = { manual: '手动输入', camera: '拍照输入', file: '文件上传' };
+            const map = { manual: '手动输入', camera: '拍照识题', file: '导入试卷' };
             return map[this.inputMode] || '';
         },
         unmasteredCount() {
@@ -518,15 +543,16 @@ const appOptions = {
             const point = this.filterKps.find(item => item.id === this.filter.kp_id);
             return point ? point.name : '全部知识点';
         },
-        currentWeakSubjectName() {
-            const s = this.subjects.find(s => s.id === this.weakFilter.subject_id);
+        analysisSubjectName() {
+            const s = this.subjects.find(s => s.id === this.analysisFilter.subject_id);
             return s ? s.name : '';
         },
-        // 弹窗里提示「将作为谁的子知识点」
-        weakParentName() {
-            const k = this.kpTree.find(k => k.id === this.weakParentId);
-            return k ? k.name : '';
+        homeSubjectName() {
+            return this.subjects[0]?.name || '';
         },
+        weakPoints() { return this.reportData?.weak_points || []; },
+        trendData() { return this.reportData?.trend || []; },
+        priorityData() { return this.reportData?.priority || []; },
         selectedDirSubjectName() {
             const s = this.subjects.find(s => s.id === this.kpForm.subject_id);
             return s ? s.name : '';
@@ -537,10 +563,12 @@ const appOptions = {
             const childrenOf = {};
             this.knowledgePoints.forEach(k => {
                 byId[k.id] = k;
-                if (!childrenOf[k.id]) childrenOf[k.id] = [];
+                if (!childrenOf['k' + k.id]) childrenOf['k' + k.id] = [];
             });
             this.knowledgePoints.forEach(k => {
-                const p = k.parent_id && byId[k.parent_id] ? k.parent_id : k.subject_id;
+                // 学科和知识点来自不同表，数字 ID 会重复，必须区分命名空间。
+                const p = k.parent_id && byId[k.parent_id] && byId[k.parent_id].subject_id === k.subject_id
+                    ? 'k' + k.parent_id : 's' + k.subject_id;
                 if (!childrenOf[p]) childrenOf[p] = [];
                 childrenOf[p].push(k);
             });
@@ -550,8 +578,10 @@ const appOptions = {
                 this.knowledgePoints.forEach(k => {
                     if ((k.name || '').toLowerCase().includes(search)) {
                         let cur = k;
+                        const ancestors = new Set();
                         matched.add(k.id);
-                        while (cur) {
+                        while (cur && !ancestors.has(cur.id)) {
+                            ancestors.add(cur.id);
                             searchRelated.add(cur.id);
                             searchRelated.add('s' + cur.subject_id);
                             cur = cur.parent_id && byId[cur.parent_id] ? byId[cur.parent_id] : null;
@@ -560,30 +590,30 @@ const appOptions = {
                 });
             }
             const rows = [];
+            const visited = new Set();
             const directChildren = id => (childrenOf[id] || []).sort((a, b) => a.name.localeCompare(b.name));
             const pushKp = (k, depth, open) => {
-                const kids = directChildren(k.id);
+                if (visited.has(k.id)) return;
+                visited.add(k.id);
+                const kids = directChildren('k' + k.id).filter(child => child.id !== k.id);
                 const isMatch = search && (k.name || '').toLowerCase().includes(search);
-                const hasRelated = search ? (searchRelated.has(k.id)) : false;
+                const visibleKids = search ? kids.filter(child => searchRelated.has(child.id)) : kids;
+                const expanded = search ? visibleKids.length > 0 && !this.dirSearchCollapsed?.[k.id] : !!this.dirExpanded[k.id];
                 rows.push({
                     key: 'k' + k.id,
                     isSubject: false,
                     name: k.name,
                     node: k,
                     depth,
-                    expanded: !search && !!this.dirExpanded[k.id],
-                    count: kids.length,
+                    expanded,
+                    count: visibleKids.length,
                     highlight: !!isMatch,
                     flash: this.lastAddedKpId === k.id
                 });
-                const showKids = search ? hasRelated && kids.some(c => searchRelated.has(c.id)) : !!this.dirExpanded[k.id];
-                if (showKids) {
-                    const pool = search ? kids.filter(c => searchRelated.has(c.id)) : kids;
-                    pool.forEach(c => pushKp(c, depth + 1, !!this.dirExpanded[c.id]));
-                }
+                if (expanded) visibleKids.forEach(c => pushKp(c, depth + 1));
             };
             this.subjects.forEach(s => {
-                const kids = directChildren(s.id);
+                const kids = directChildren('s' + s.id);
                 rows.push({
                     key: 's' + s.id,
                     isSubject: true,
@@ -603,6 +633,17 @@ const appOptions = {
             });
             return rows;
         },
+        matchingSubjects() {
+            const query = this.subjectQuery.trim().toLocaleLowerCase();
+            return this.subjects.filter(s => s.name.toLocaleLowerCase().includes(query));
+        },
+        directoryDisplayRows() {
+            return this.dirAdding && !this.kpForm.parent_id
+                ? [{ key: 'new-root' }, ...this.currentSubjectKpRows] : this.currentSubjectKpRows;
+        },
+        currentSubjectKpRows() {
+            return this.kpRows.filter(row => !row.isSubject && row.node.subject_id === this.kpForm.subject_id);
+        },
         graphLevels() {
             const levels = [];
             this.graphNodes.forEach(n => {
@@ -615,19 +656,6 @@ const appOptions = {
         visibleWeakPoints() {
             return this.weakShowAll ? this.weakPoints : this.weakPoints.filter(point => point.question_count > 0).slice(0, 5);
         },
-        visibleWeakTree() {
-            const byId = new Map(this.kpTree.map(node => [node.id, node]));
-            return this.kpTree.filter(node => {
-                const visited = new Set([node.id]);
-                let parent = byId.get(node.parent_id);
-                while (parent) {
-                    if (visited.has(parent.id) || !this.weakExpandedIds.includes(parent.id)) return false;
-                    visited.add(parent.id);
-                    parent = byId.get(parent.parent_id);
-                }
-                return true;
-            });
-        },
         graphSearchResults() {
             const query = this.graphSearch.trim().toLocaleLowerCase();
             return query ? this.graphNodes.filter(node => node.name.toLocaleLowerCase().includes(query)) : [];
@@ -638,6 +666,13 @@ const appOptions = {
                 return this.graphNodes.filter(n => !n.parent_id);
             }
             return this.graphNodes.filter(n => n.parent_id === parent);
+        },
+        duePlans() {
+            return [...this.reviewPlanGroups.overdue, ...this.reviewPlanGroups.today];
+        },
+        traceAnswerPoint() {
+            const data = this.traceModal.data;
+            return data && [...data.direct_points, ...data.prerequisite_points].find(p => p.evidence_source === 'user_answer');
         },
         reviewPlanGroups() {
             const today = localDateString();
@@ -652,11 +687,13 @@ const appOptions = {
     },
     watch: {
         form: { deep: true, handler() { this.scheduleEntryDraft(); } },
+        kpSearch() { this.dirSearchCollapsed = {}; },
+        analysisTab() { this.drawAnalysis(); },
         currentNav(value) {
             this.$nextTick(() => {
-                if (value === 'weak') this.renderTrendChart();
+
                 if (value === 'graph') this.renderGraphChart();
-                if (value === 'report') this.renderReportCharts();
+
             });
         }
     },
@@ -680,10 +717,17 @@ const appOptions = {
                 event.returnValue = '';
             }
         };
+        this._closeDirPopupOnScroll = event => {
+            for (const popup of [this.$refs.nodePopup, this.$refs.subjectPopup]) {
+                if (popup?.matches(':popover-open') && !popup.contains(event.target)) popup.hidePopover();
+            }
+        };
+        window.addEventListener('scroll', this._closeDirPopupOnScroll, true);
         this._onPreviewResize = () => {
+            this._closeDirPopupOnScroll({target:null});
             if (this.imagePreview.show) this.fitPreviewImage();
             // 图表画布不会自动跟随响应式容器缩小，需要同步重算尺寸。
-            [this.trendChart, this.graphChart, this._reportStatusChart, this._reportWeakChart].forEach(chart => {
+            [this.trendChart, this.graphChart, this._reportStatusChart].forEach(chart => {
                 if (chart && !chart.isDisposed()) chart.resize();
             });
         };
@@ -692,6 +736,7 @@ const appOptions = {
         window.addEventListener('resize', this._onPreviewResize);
     },
     beforeUnmount() {
+        window.removeEventListener('scroll', this._closeDirPopupOnScroll, true);
         if (this._onKeydown) window.removeEventListener('keydown', this._onKeydown);
         this.flushEntryDraft();
         window.removeEventListener('pagehide', this._onPageHide);
@@ -710,14 +755,10 @@ const appOptions = {
             else this.markOnboardingSeen();
         },
         onboardingActionLabel() {
-            if (this.onboardingStep === 0) return this.subjects.length ? '去录入错题' : '去建立学科';
-            if (this.onboardingStep === 1) return this.dashboardStats.total ? '开始复习' : '去录入错题';
-            return '开始复习';
+            return this.dashboardStats.total && this.onboardingStep > 0 ? '开始复习' : '去录入错题';
         },
         onboardingOpenRecommendedAction() {
-            const nav = this.onboardingStep === 0
-                ? (this.subjects.length ? 'input' : 'settings')
-                : (this.onboardingStep === 1 && !this.dashboardStats.total ? 'input' : 'review');
+            const nav = this.dashboardStats.total && this.onboardingStep > 0 ? 'review' : 'input';
             this.markOnboardingSeen();
             this.goTo(nav);
         },
@@ -789,6 +830,7 @@ const appOptions = {
             if (!this.ocrCancelController) return;
             this.ocrCancelController.abort();
             this.ocrCancelController = null;
+            this.form.ocrLoading = false;
             await showAlert('已取消文字识别，正在保留原图…');
         },
         restoreLibraryFilters() {
@@ -843,11 +885,30 @@ const appOptions = {
             const key = event.key.toLowerCase();
             if (key === 'v' && !this.reviewShowAnswer) {
                 event.preventDefault();
+                this.dismissReviewShortcutHint();
                 this.revealReviewAnswer();
             } else if (key === 'n' && this.reviewSession.active && this.reviewRecorded) {
                 event.preventDefault();
+                this.dismissReviewShortcutHint();
                 this.nextSessionQuestion();
             }
+        },
+        maybeShowReviewShortcutHint() {
+            this.reviewShortcutHintVisible = false;
+            if (!this.authUser) return;
+            try {
+                this.reviewShortcutHintVisible =
+                    localStorage.getItem('wrongbook_review_shortcut_hint_' + this.authUser.id) !== 'done';
+            } catch (err) {
+                this.reviewShortcutHintVisible = false;
+            }
+        },
+        dismissReviewShortcutHint() {
+            this.reviewShortcutHintVisible = false;
+            if (!this.authUser) return;
+            try {
+                localStorage.setItem('wrongbook_review_shortcut_hint_' + this.authUser.id, 'done');
+            } catch (err) {}
         },
         prepareEntryDraft() {
             this.draftOwnerId = this.authUser.id;
@@ -883,7 +944,11 @@ const appOptions = {
                 if (entryDraftHasContent(form)) {
                     const savedAt = new Date().toISOString();
                     localStorage.setItem(key, JSON.stringify({ version: 1, userId: this.draftOwnerId,
-                        savedAt, inputMode: this.inputMode || 'manual', form }));
+                        savedAt, inputMode: this.inputMode || 'manual', form,
+                        ocrSession: { image: (this.ocrSession && this.ocrSession.image) || '',
+                            text: (this.ocrSession && this.ocrSession.text) || '',
+                            beforeText: (this.ocrSession && typeof this.ocrSession.beforeText === 'string')
+                                ? this.ocrSession.beforeText : null } }));
                     this.draftSavedAt = savedAt;
                 } else {
                     localStorage.removeItem(key);
@@ -896,7 +961,8 @@ const appOptions = {
         },
         async restoreEntryDraft() {
             if (!this.savedEntryDraft) return;
-            const form = entryDraftForm(this.savedEntryDraft.form);
+            const savedDraft = this.savedEntryDraft;
+            const form = entryDraftForm(savedDraft.form);
             if (form.id) {
                 try {
                     await axios.get(`/api/questions/${form.id}`);
@@ -912,10 +978,16 @@ const appOptions = {
             if (!this.subjects.some(subject => subject.id === form.subject_id)) form.subject_id = null;
             const ownedPoints = new Set(this.knowledgePoints.map(point => point.id));
             form.knowledge_points = form.knowledge_points.filter(point => point && ownedPoints.has(point.id));
-            this.inputMode = ['manual', 'camera', 'file'].includes(this.savedEntryDraft.inputMode) ? this.savedEntryDraft.inputMode : 'manual';
+            this.inputMode = ['manual', 'camera', 'file'].includes(savedDraft.inputMode) ? savedDraft.inputMode : 'manual';
             this.draftAvailable = false;
             this.savedEntryDraft = null;
             this.form = form;
+            const savedOcr = savedDraft.ocrSession && typeof savedDraft.ocrSession === 'object' ? savedDraft.ocrSession : {};
+            this.ocrSession = {
+                image: typeof savedOcr.image === 'string' ? savedOcr.image : '',
+                text: typeof savedOcr.text === 'string' ? savedOcr.text : '',
+                beforeText: typeof savedOcr.beforeText === 'string' ? savedOcr.beforeText : null
+            };
             this.$nextTick(() => { this.flushEntryDraft(); this.renderMath(); });
         },
         async discardEntryDraft() {
@@ -932,6 +1004,7 @@ const appOptions = {
         },
         leaveDraftAccount() {
             this.flushEntryDraft();
+            if (this.ocrCancelController) this.stopOcrRequest('discard');
             this.dismissAllOverlays();
             if (this._reminderTimer) clearInterval(this._reminderTimer);
             if (this._librarySearchTimer) clearTimeout(this._librarySearchTimer);
@@ -982,9 +1055,18 @@ const appOptions = {
         // 薄弱指数分档：用于首页 TOP3 的配色与进度条长度（模板里带参数调用，必须在 methods）
         weakLevel(score) {
             const v = Number(score) || 0;
-            if (v >= 7) return 'high';
+            if (v >= 6) return 'high';
             if (v >= 4) return 'mid';
             return 'low';
+        },
+        // 对外不展示冷冰冰的数值，按薄弱指数换算成学习状态词语；数值越大越需要加强。
+        weakLabel(score) {
+            const v = Number(score) || 0;
+            if (v < 2) return '扎实';
+            if (v < 4) return '基本掌握';
+            if (v < 6) return '需要巩固';
+            if (v < 8) return '比较薄弱';
+            return '重点突破';
         },
         async bootstrap() {
             this.loading = true;
@@ -1285,7 +1367,13 @@ const appOptions = {
             if (key === 'library') {
                 this.trashMode = false;
             }
+            if (key === 'weak' || key === 'report') {
+                this.analysisTab = key === 'weak' ? 'weak' : 'overview';
+                key = 'analysis';
+            }
             this.currentNav = key;
+            if (key === 'analysis') this.loadReport();
+            if (key === 'graph') this.loadGraph();
             // 离开录入页就清掉方式选择，下次进入总是先看到三种方式的挑选页
             if (key !== 'input') this.inputMode = '';
             if (key === 'library') this.loadLibraryPage();
@@ -1297,8 +1385,21 @@ const appOptions = {
         // 关闭当前最上层的一个弹窗（Escape 键使用）。
         // 按「后开的先关」顺序判断，保证一次只退一层。
         closeTopOverlay() {
+            for (const popup of [this.$refs?.subjectPopup, this.$refs?.nodePopup]) {
+                if (popup?.matches(':popover-open')) {
+                    popup.hidePopover();
+                    this._popupTrigger?.focus({preventScroll:true});
+                    return true;
+                }
+            }
             if (this.dialog && this.dialog.show) {
                 resolveDialog(false);
+                return true;
+            }
+            if (this.verifySetup) {
+                const original = this.verifySetup.original;
+                this.verifySetup = null;
+                this.returnVerification(original);
                 return true;
             }
             if (this.imagePreview.show) { this.closeImagePreview(); return true; }
@@ -1311,15 +1412,13 @@ const appOptions = {
             if (this.mindMapModal && this.mindMapModal.show) { this.closeMindMap(); return true; }
             if (this.typicalModal && this.typicalModal.show) { this.typicalModal.show = false; return true; }
             if (this.aiModal && this.aiModal.show) { this.aiModal.show = false; return true; }
-            if (this.graphDetail && this.graphDetail.show) { this.graphDetail.show = false; return true; }
+            if (this.graphDetail && this.graphDetail.show) { this.closeGraphDetail(); return true; }
             if (this.detailQuestion) { this.detailQuestion = null; return true; }
             if (this.importPreview && this.importPreview.length) { this.cancelImport(); return true; }
             if (this.showEditModal) { this.closeEditModal(); return true; }
             if (this.showPendingKpModal) { this.showPendingKpModal = false; return true; }
-            if (this.showWeakKpModal) { this.closeWeakKpModal(); return true; }
             if (this.showDeleteSubjectModal) { this.showDeleteSubjectModal = false; this.pendingDeleteSubject = null; return true; }
             if (this.showAddSubjectModal) { this.showAddSubjectModal = false; return true; }
-            if (this.showKpManager) { this.closeKpManager(); return true; }
             if (this.showLlmModal) { this.showLlmModal = false; return true; }
             if (this.showResetModal) { this.showResetModal = false; return true; }
             if (this.showAccountModal) { this.showAccountModal = false; return true; }
@@ -1327,23 +1426,23 @@ const appOptions = {
         },
         // 统一收起所有弹层。用于切页等场景，避免遮罩残留在最上层挡住新内容。
         dismissAllOverlays() {
+            this.verifySetup = null;
+            this.verificationFile = null;
+            this.verificationHistory = [];
             if (this.imagePreview.show) this.closeImagePreview();
             this.showAccountModal = false;
             this.showResetModal = false;
             this.showLlmModal = false;
             if (this.showEditModal) this.closeEditModal();
             this.showPendingKpModal = false;
-            this.showWeakKpModal = false;
             this.showAddSubjectModal = false;
             this.showDeleteSubjectModal = false;
-            this.showKpManager = false;
             this.showPlanModal = false;
             this.showKpSelector = false;
             this.detailQuestion = null;
             this.cameraActive = false;
             this.importPreview = [];
             this.pendingDeleteSubject = null;
-            this.reopenKpManagerAfterDetail = false;
             if (this.aiModal) this.aiModal.show = false;
             if (this.typicalModal) this.typicalModal.show = false;
             if (this.graphDetail) this.graphDetail.show = false;
@@ -1366,10 +1465,9 @@ const appOptions = {
                 if (this.subjects.length && !this.form.subject_id) {
                     this.form.subject_id = this.subjects[0].id;
                     this.kpForm.subject_id = this.subjects[0].id;
-                    this.weakFilter.subject_id = this.subjects[0].id;
+                    this.analysisFilter.subject_id = this.subjects[0].id;
                     this.reviewFilter.subject_id = this.subjects[0].id;
                     this.graphFilter.subject_id = this.subjects[0].id;
-                    this.reportFilter.subject_id = this.subjects[0].id;
                 }
                 step = '知识点树';
                 await this.loadKnowledgePoints();
@@ -1386,8 +1484,7 @@ const appOptions = {
                 await this.loadReviewPlans();
                 step = '知识图谱';
                 await this.loadGraph();
-                step = '统计报表';
-                await this.loadReport();
+
                 step = '系统设置';
                 await this.loadSettings();
                 this.setupReminderTimer();
@@ -1406,6 +1503,11 @@ const appOptions = {
         async loadSubjects() {
             const res = await axios.get('/api/subjects');
             this.subjects = res.data;
+            const first = this.subjects[0];
+            if (!this.subjects.some(s => s.id === this.kpForm.subject_id) && first) this.selectSubjectDir(first);
+            for (const filter of [this.analysisFilter, this.graphFilter]) {
+                if (!this.subjects.some(s => s.id === filter.subject_id)) filter.subject_id = first?.id || null;
+            }
         },
         async loadKnowledgePoints() {
             const res = await axios.get('/api/knowledge_points');
@@ -1471,33 +1573,22 @@ const appOptions = {
             window.scrollTo({ top: 0, behavior: 'smooth' });
         },
         async loadWeak() {
-            this.closeLibraryKpPicker();
-            const sid = this.weakFilter.subject_id;
-            this.weakShowAll = false;
-            this.weakExpandedIds = [];
-            this.weakActionId = null;
-            this.weakPoints = [];
-            this.kpTree = [];
-            if (!sid) return;
-            const [weakRes, treeRes, trendRes, priorityRes] = await Promise.all([
-                axios.get('/api/weak_points', { params: { subject_id: sid, top_n: 20 } }),
-                axios.get('/api/kp_tree', { params: { subject_id: sid } }),
-                axios.get('/api/analytics/trend', { params: { subject_id: sid, days: 30 } }),
-                axios.get('/api/analytics/priority', { params: { subject_id: sid } })
-            ]);
-            this.weakPoints = weakRes.data;
-            this.kpTree = treeRes.data;
-            this.trendData = trendRes.data || [];
-            this.priorityData = priorityRes.data || [];
-            this.$nextTick(() => this.renderTrendChart());
+            const subject = this.subjects[0];
+            const request = this._homeWeakRequest = Symbol();
+            this.homeWeakPoints = [];
+            if (!subject) return;
+            const res = await axios.get('/api/weak_points', { params: { subject_id: subject.id, top_n: 3 } });
+            if (this._homeWeakRequest === request) this.homeWeakPoints = res.data.filter(p => p.question_count);
+            if (this.currentNav === 'analysis') await this.loadReport();
         },
-        toggleWeakBranch(id) {
-            this.weakExpandedIds = this.weakExpandedIds.includes(id)
-                ? this.weakExpandedIds.filter(value => value !== id) : [...this.weakExpandedIds, id];
-            this.weakActionId = null;
+        openHomeAnalysis() {
+            this.analysisFilter.subject_id = this.subjects[0]?.id || null;
+            this.goTo('weak');
         },
-        toggleWeakActions(id) {
-            this.weakActionId = this.weakActionId === id ? null : id;
+        openDirectory(subjectId) {
+            const subject = this.subjects.find(item => item.id === subjectId);
+            if (subject) this.selectSubjectDir(subject);
+            this.goTo('settings');
         },
         async loadReview(keepView = false) {
             const sid = this.reviewFilter.subject_id;
@@ -1608,12 +1699,25 @@ const appOptions = {
             await this.loadReview();
             await this.loadQuestions();
         },
-        async startPlan(plan) {
-            const res = await axios.get(`/api/questions/${plan.question_id}`);
-            // 计划入口没有知识点父目录，不能沿用上一次复习的列表。
-            this.reviewSelectedKp = null;
-            this.reviewQuestions = [];
-            this.openReviewQuestion(res.data);
+        async startPlan(plan, plans = null) {
+            if (this.planOpening) return;
+            this.planOpening = true;
+            try {
+                const question = await this.planQuestionDetail(plan);
+                this.goTo('review');
+                this.reviewSelectedKp = null;
+                this.reviewQuestions = [];
+                if (plans) this.reviewSession = { active: true, plans: true, queue: plans.slice(), index: 0, results: [] };
+                this.openReviewQuestion(question, !!plans);
+            } catch (err) {
+                await showAlert('未能打开计划中的错题，请刷新后重试。');
+            } finally {
+                this.planOpening = false;
+            }
+        },
+        async planQuestionDetail(plan) {
+            const response = await axios.get('/api/questions/' + plan.question_id);
+            return { ...response.data, plan_id: plan.id };
         },
         async deletePlan(plan) {
             if (!await askConfirm('确定删除这条复习计划？')) return;
@@ -1651,15 +1755,33 @@ const appOptions = {
             return parent ? parent.name : (this.graphSubject ? this.graphSubject.name : '学科');
         },
         async loadReport() {
-            const sid = this.reportFilter.subject_id;
-            const res = await axios.get('/api/reports/summary', { params: sid ? { subject_id: sid } : {} });
-            this.reportData = res.data;
-            this.$nextTick(() => this.renderReportCharts());
+            const sid = this.analysisFilter.subject_id;
+            const request = this._analysisRequest = Symbol();
+            this.reportData = null;
+            this.analysisError = '';
+            this.weakShowAll = false;
+            if (!sid) return;
+            try {
+                const { data } = await axios.get('/api/reports/summary', { params: { subject_id: sid } });
+                if (this._analysisRequest !== request || sid !== this.analysisFilter.subject_id) return;
+                if (data.subject_id !== sid) throw new Error('学科不匹配');
+                this.reportData = data;
+                this.drawAnalysis();
+            } catch (error) {
+                if (this._analysisRequest === request) this.analysisError = '当前学科的分析加载失败。';
+            }
+        },
+        drawAnalysis() {
+            this.$nextTick(() => {
+                if (this.currentNav !== 'analysis' || !this.reportData) return;
+                if (this.analysisTab === 'weak') this.renderTrendChart();
+                else this.renderReportCharts();
+            });
         },
         renderReportCharts() {
             if (!window.echarts || !this.reportData) return;
             const statusEl = this.$refs.reportStatusChart;
-            const weakEl = this.$refs.reportWeakChart;
+
             if (statusEl) {
                 if (this._reportStatusChart) this._reportStatusChart.dispose();
                 this._reportStatusChart = window.echarts.init(statusEl);
@@ -1676,22 +1798,6 @@ const appOptions = {
                             { name: '已复习', value: sc[2] || 0, itemStyle: { color: cssToken('--c-warning') } },
                             { name: '已归档', value: sc[3] || 0, itemStyle: { color: cssToken('--c-text-muted') } }
                         ]
-                    }]
-                });
-            }
-            if (weakEl) {
-                if (this._reportWeakChart) this._reportWeakChart.dispose();
-                this._reportWeakChart = window.echarts.init(weakEl);
-                const items = (this.reportData.weak_points || []).slice().reverse();
-                this._reportWeakChart.setOption({
-                    tooltip: { trigger: 'axis' },
-                    grid: { left: 90, right: 20, top: 20, bottom: 30 },
-                    xAxis: { type: 'value', max: 10 },
-                    yAxis: { type: 'category', data: items.map(x => x.name) },
-                    series: [{
-                        type: 'bar',
-                        data: items.map(x => x.weak_index),
-                        itemStyle: { color: cssToken('--c-brand-500'), borderRadius: [0, 4, 4, 0] }
                     }]
                 });
             }
@@ -1804,18 +1910,41 @@ const appOptions = {
             const last = this.graphMobilePath.pop();
             this.graphMobileParent = last && last.parent_id ? last.parent_id : null;
         },
+        async closeGraphDetail() {
+            const d = this.graphDetail;
+            if (d.saving || d.uploading) return;
+            const dirty = d.description !== (d.kp.description || '') || !!d.newContent ||
+                d.materials.some(m => m.editing && m.content !== m.original) ||
+                (d.resourceForm && JSON.stringify(d.resourceForm) !== d.originalResource) || !!d.aiContent || !!d.aiDraftContent;
+            if (dirty && !await askConfirm('放弃尚未保存的编辑并返回？', {confirmText:'放弃并返回'})) return;
+            if (this.aiCancelController) this.aiCancelController.abort();
+            d.show = false;
+            this.$nextTick(() => this._readerTrigger?.focus({preventScroll:true}));
+        },
+        safeCourseLink(url) {
+            return typeof url === 'string' && /^https?:\/\//i.test(url);
+        },
+        editReaderResource(resource) {
+            const d = this.graphDetail;
+            d.resourceForm = resource ? {...resource} : {type:'textbook', title:'', url:'', page:'', content:'', attachment:''};
+            d.originalResource = JSON.stringify(d.resourceForm);
+            d.aiResources = [];
+        },
         async openGraphNode(kp) {
+            this._readerTrigger = document.activeElement;
             const byId = {};
-            this.graphNodes.forEach(k => { byId[k.id] = k; });
+            const nodes = this.currentNav === 'settings' ? this.knowledgePoints : this.graphNodes;
+            nodes.forEach(k => { byId[k.id] = k; });
             const names = [kp.name];
             let cur = kp.parent_id && byId[kp.parent_id] ? byId[kp.parent_id] : null;
             while (cur) {
                 names.unshift(cur.name);
                 cur = cur.parent_id && byId[cur.parent_id] ? byId[cur.parent_id] : null;
             }
-            if (this.graphSubject) names.unshift(this.graphSubject.name);
+            const subject = this.subjects.find(item => item.id === kp.subject_id) || this.graphSubject;
+            if (subject) names.unshift(subject.name);
             this.graphDetail = {
-                show: true,
+                show: true, origin: this.currentNav, editDescription: false, addNote: false, saving: false, uploading: false,
                 kp,
                 path: names.join(' > '),
                 description: kp.description || '',
@@ -1826,23 +1955,25 @@ const appOptions = {
                 newContent: '',
                 resources: [],
                 loadError: '',
-                resourceForm: { type: 'textbook', title: '', url: '', page: '', content: '', attachment: '' },
+                resourceForm: null,
                 tab: 'overview',
                 aiResources: [],
                 aiResourcesLoading: false,
                 aiDraftContent: '',
                 aiDraftLoading: false
             };
+            const detail = this.graphDetail;
+            this.$nextTick(() => this.$refs.readerBack?.focus({preventScroll:true}));
             try {
                 const res = await axios.get('/api/ai/materials', { params: { kp_id: kp.id } });
-                this.graphDetail.materials = res.data || [];
+                detail.materials = res.data || [];
                 const rr = await axios.get(`/api/knowledge_points/${kp.id}/resources`);
-                this.graphDetail.resources = rr.data || [];
+                detail.resources = rr.data || [];
             } catch (e) {
-                this.graphDetail.materials = [];
+                detail.materials = [];
                 // 不能静默：否则用户以为「这个知识点没有内容」，
                 // 实际是加载失败，会误以为数据丢了。
-                this.graphDetail.loadError = '知识库内容加载失败：' +
+                detail.loadError = '知识库内容加载失败：' +
                     ((e.response && e.response.data && e.response.data.error) || e.message || '未知错误');
             }
         },
@@ -1876,13 +2007,14 @@ const appOptions = {
                 description: this.graphDetail.description
             });
             this.graphDetail.kp.description = this.graphDetail.description;
+            this.graphDetail.editDescription = false;
             await this.loadKnowledgePoints();
-            await this.loadGraph();
             await showAlert('知识点说明已保存');
         },
         async saveMaterialEdit(m) {
             if (!await askConfirm('确认保存这份知识库内容的修改？')) return;
             await axios.post(`/api/ai/materials/${m.id}`, { content: m.content });
+            m.editing = false;
             await showAlert('已保存修改');
         },
         // 新增知识库内容里的「AI 推荐」：按当前选中的类型生成一份精简草稿，
@@ -1940,6 +2072,8 @@ const appOptions = {
                     content
                 });
                 c.newContent = '';
+                c.aiDraftContent = '';
+                c.addNote = false;
                 await this.reloadMaterials(containerKey);
             } finally {
                 this._creatingMaterial = false;
@@ -1965,6 +2099,7 @@ const appOptions = {
             });
             const res = await axios.get('/api/ai/materials', { params: { kp_id: this.graphDetail.kp.id } });
             this.graphDetail.materials = res.data || [];
+            this.graphDetail.aiContent = '';
             await showAlert('已保存');
         },
         async applyGraphSummaryAsDescription() {
@@ -1974,56 +2109,68 @@ const appOptions = {
                 description: this.graphDetail.aiContent
             });
             this.graphDetail.kp.description = this.graphDetail.aiContent;
+            this.graphDetail.description = this.graphDetail.aiContent;
+            this.graphDetail.aiContent = '';
+            this.graphDetail.editDescription = false;
             await this.loadKnowledgePoints();
-            await this.loadGraph();
             await showAlert('已更新知识点说明');
         },
-        async saveResource(resource = null) {
-            const payload = resource || this.graphDetail.resourceForm;
-            if (!payload.title && !payload.url && !payload.content && !payload.page) {
-                await showAlert('请至少填写标题、页码、链接或笔记内容');
+        async saveResource() {
+            const d = this.graphDetail;
+            const payload = {...d.resourceForm};
+            if (d.saving || d.uploading) return;
+            if (!payload.title && !payload.url && !payload.content && !payload.page && !payload.attachment) {
+                await showAlert('请填写资料内容或上传附件');
                 return;
             }
-            if (!await askConfirm('确认保存这条学习资源？')) return;
-            if (resource && resource.id) {
-                await axios.post(`/api/resources/${resource.id}`, payload);
-            } else {
-                await axios.post(`/api/knowledge_points/${this.graphDetail.kp.id}/resources`, payload);
-                this.graphDetail.resourceForm = { type: 'textbook', title: '', url: '', page: '', content: '', attachment: '' };
+            if (payload.type === 'course' && payload.url && !this.safeCourseLink(payload.url)) {
+                await showAlert('请输入 http 或 https 课程链接');
+                return;
             }
-            const res = await axios.get(`/api/knowledge_points/${this.graphDetail.kp.id}/resources`);
-            this.graphDetail.resources = res.data || [];
-            await showAlert('学习资源已保存');
+            d.saving = true;
+            try {
+                const url = payload.id ? '/api/resources/' + payload.id : '/api/knowledge_points/' + d.kp.id + '/resources';
+                await axios.post(url, payload);
+                d.resourceForm = null;
+                d.resources = (await axios.get('/api/knowledge_points/' + d.kp.id + '/resources')).data;
+            } catch (error) {
+                await showAlert(d.resourceForm ? '保存失败，请检查内容后重试。' : '资料已保存，重新打开详情可刷新列表。');
+            } finally { d.saving = false; }
         },
         async deleteResource(resource) {
-            if (!await askConfirm('确定删除这条学习资源？')) return;
-            await axios.delete(`/api/resources/${resource.id}`);
-            const res = await axios.get(`/api/knowledge_points/${this.graphDetail.kp.id}/resources`);
-            this.graphDetail.resources = res.data || [];
+            if (!await askConfirm('确定删除「' + (resource.title || '未命名资料') + '」？')) return;
+            const d = this.graphDetail;
+            await axios.delete('/api/resources/' + resource.id);
+            d.resourceForm = null;
+            d.resources = d.resources.filter(r => r.id !== resource.id);
         },
         async uploadResourceAttachment(event) {
-            const file = event.target.files && event.target.files[0];
-            event.target.value = '';
+            const file = event.target.files?.[0];
             if (!file) return;
+            const d = this.graphDetail, form = d.resourceForm;
             const fd = new FormData();
             fd.append('file', file);
-            const res = await axios.post('/api/upload_attachment', fd);
-            this.graphDetail.resourceForm.attachment = res.data.url;
-            await showAlert('附件已上传');
+            d.uploading = true;
+            try {
+                const res = await axios.post('/api/upload_attachment', fd);
+                form.attachment = res.data.url;
+            } catch (error) { await showAlert('附件上传失败，请重新选择文件。'); }
+            finally { d.uploading = false; }
         },
         async generateAiResources() {
+            const detail = this.graphDetail;
             if (!(await this.ensureApiKey())) return;
-            this.graphDetail.aiResourcesLoading = true;
+            detail.aiResourcesLoading = true;
             try {
                 const res = await axios.post('/api/ai/generate', {
-                    kp_id: this.graphDetail.kp.id,
+                    kp_id: detail.kp.id,
                     mode: 'resources'
                 });
-                this.graphDetail.aiResources = res.data.resources || [];
+                detail.aiResources = res.data.resources || [];
             } catch (err) {
                 await showAlert((err.response && err.response.data && err.response.data.error) || '推荐失败');
             } finally {
-                this.graphDetail.aiResourcesLoading = false;
+                detail.aiResourcesLoading = false;
             }
         },
         // 把 AI 推荐的一条结果填进「新增我的资源」表单，用户可以改完再保存
@@ -2047,6 +2194,7 @@ const appOptions = {
             });
             const res = await axios.get(`/api/knowledge_points/${this.graphDetail.kp.id}/resources`);
             this.graphDetail.resources = res.data || [];
+            this.graphDetail.resourceForm = null;
             await showAlert('已保存到学习资源');
         },
         async selectReviewKp(kp) {
@@ -2061,6 +2209,7 @@ const appOptions = {
             this.$nextTick(() => this.renderMath());
         },
         backToReviewHome() {
+            if (this.reviewShortcutHintVisible) this.dismissReviewShortcutHint();
             this.reviewSession = emptyReviewSession();
             this.reviewView = 'home';
             this.reviewSelectedQuestion = null;
@@ -2068,6 +2217,7 @@ const appOptions = {
             this.reviewShowAnswer = false;
         },
         backToReviewQuestions() {
+            if (this.reviewShortcutHintVisible) this.dismissReviewShortcutHint();
             this.reviewSession = emptyReviewSession();
             this.reviewView = this.reviewSelectedKp ? 'questions' : 'home';
             this.reviewSelectedQuestion = null;
@@ -2085,7 +2235,8 @@ const appOptions = {
             this.reviewHistory = null;
             this.reviewHistoryError = '';
             this.reviewView = 'detail';
-            this.loadReviewHistory(q.id);
+            this.maybeShowReviewShortcutHint();
+            if (!q.verification_id) this.loadReviewHistory(q.id);
             this.$nextTick(() => this.renderMath());
         },
         startReviewSession() {
@@ -2095,16 +2246,29 @@ const appOptions = {
                 index: 0, results: [] };
             this.openReviewQuestion(this.reviewSession.queue[0], true);
         },
-        nextSessionQuestion() {
+        async nextSessionQuestion() {
             if (!this.reviewSession.active || !this.reviewRecorded || this.reviewSaving) return;
             if (this.reviewSession.index + 1 >= this.reviewSession.queue.length) {
                 this.finishReviewSession();
                 return;
             }
-            this.reviewSession.index += 1;
-            this.openReviewQuestion(this.reviewSession.queue[this.reviewSession.index], true);
+            if (this.planOpening) return;
+            const session = this.reviewSession;
+            const next = session.queue[session.index + 1];
+            this.planOpening = true;
+            try {
+                const question = session.plans ? await this.planQuestionDetail(next) : next;
+                if (!session.active || this.reviewSession !== session) return;
+                session.index += 1;
+                this.openReviewQuestion(question, true);
+            } catch (err) {
+                await showAlert('下一道题加载失败，请重试。');
+            } finally {
+                this.planOpening = false;
+            }
         },
         finishReviewSession() {
+            if (this.reviewShortcutHintVisible) this.dismissReviewShortcutHint();
             this.reviewSession.active = false;
             this.reviewView = 'summary';
             this.reviewSelectedQuestion = null;
@@ -2137,6 +2301,7 @@ const appOptions = {
             this.$nextTick(() => this.renderMath());
         },
         retryReviewQuestion() {
+            if (this.reviewSelectedQuestion) delete this.reviewSelectedQuestion.plan_id;
             this.reviewAttemptText = '';
             this.reviewShowAnswer = false;
             this.reviewRecorded = false;
@@ -2169,6 +2334,15 @@ const appOptions = {
         },
         async markReview(q, result) {
             if (!this.reviewShowAnswer || this.reviewRecorded || this.reviewSaving) return;
+            if (q.verification_id) {
+                this.reviewSaving = true;
+                try {
+                    await axios.post('/api/verification/'+q.verification_id+'/result',{result,attempt_text:this.reviewAttemptText});
+                    this.reviewRecorded = true;
+                } catch(e) { await showAlert('保存自评失败，可以重试。'); }
+                finally { this.reviewSaving = false; }
+                return;
+            }
             const label = result === 1 ? '本次答对' : '本次仍错';
             const status = result === 1 ? '已掌握' : '未掌握';
             if (!await askConfirm(`确认记录「${label}」？当前题目状态将同步为「${status}」。这是本次自评，不代表已经长期掌握。`)) return;
@@ -2176,17 +2350,18 @@ const appOptions = {
             this.reviewSaving = true;
             try {
                 const saved = await axios.post(`/api/questions/${q.id}/review`, {
-                    result, attempt_text: this.reviewAttemptText
+                    result, attempt_text: this.reviewAttemptText, plan_id: q.plan_id
                 });
                 this.reviewRecorded = true;
                 this.reviewHistory = saved.data.history;
-                if (this.reviewSession.active && !this.reviewSession.results.some(item => item.id === q.id)) {
-                    this.reviewSession.results.push({ id: q.id, title_text: q.title_text, result });
+                if (this.reviewSession.active) {
+                    this.reviewSession.results.push({ id: q.id, plan_id: q.plan_id, title_text: q.title_text, result });
                 }
                 if (this.reviewSelectedKp) {
                     const res = await axios.get('/api/questions', { params: { kp_id: this.reviewSelectedKp.id } });
                     this.reviewQuestions = res.data;
                 }
+                if (q.plan_id) await this.loadReviewPlans();
                 const fresh = this.reviewQuestions.find(item => item.id === q.id);
                 if (fresh) this.reviewSelectedQuestion = fresh;
                 const keepKp = this.reviewSelectedKp;
@@ -2201,53 +2376,6 @@ const appOptions = {
             } finally {
                 this.reviewSaving = false;
             }
-        },
-        startChildKp(kp) {
-            this.openWeakKpModal(kp);
-        },
-        // 层级由用户在弹窗里选，默认挂到被点的节点下；不传节点则默认一级
-        openWeakKpModal(parent) {
-            this.weakKpName = '';
-            this.weakParentId = parent ? parent.id : null;
-            this.showWeakKpModal = true;
-            this.$nextTick(() => {
-                const input = this.$refs.weakKpModalInput;
-                if (input) input.focus();
-            });
-        },
-        closeWeakKpModal() {
-            this.showWeakKpModal = false;
-            this.weakKpName = '';
-            this.weakParentId = null;
-        },
-        async confirmWeakKp() {
-            const name = (this.weakKpName || '').trim();
-            const sid = this.weakFilter.subject_id;
-            if (!name) {
-                await showAlert('请输入知识点名称');
-                return;
-            }
-            if (!sid) {
-                await showAlert('请先选择学科');
-                return;
-            }
-            const parent = this.kpTree.find(k => k.id === this.weakParentId);
-            await axios.post('/api/knowledge_points', {
-                subject_id: sid,
-                name: name,
-                parent_id: this.weakParentId || null,
-                level: parent ? parent.level + 1 : 0
-            });
-            this.closeWeakKpModal();
-            await this.loadWeak();
-        },
-        async deleteWeakKp(kp) {
-            if (!await askConfirm(`确定删除知识点「${kp.name}」？其下子知识点会一并删除。`,
-                { title: '删除知识点', confirmText: '删除', danger: true })) return;
-            await axios.delete(`/api/knowledge_points/${kp.id}`);
-            // 弹窗里正选着被删的节点时，层级退回一级
-            if (this.weakParentId === kp.id) this.weakParentId = null;
-            await this.loadWeak();
         },
         async loadSettings() {
             const res = await axios.get('/api/settings');
@@ -2308,52 +2436,195 @@ const appOptions = {
                 if (!blob) return;
                 const file = new File([blob], 'camera_' + Date.now() + '.jpg', { type: 'image/jpeg' });
                 this.closeCamera();
-                this.processImageFile(file);
+                this.processImageFile(file, 'title_images', true);
             }, 'image/jpeg', 0.9);
         },
         handleImageUpload(e) {
-            this.processImageFile(e.target.files[0]);
+            const file = e.target.files && e.target.files[0];
             e.target.value = '';
+            this.processImageFile(file, 'title_images', true);
         },
-        async processImageFile(file) {
+        imageListFor(field) {
+            if (!Array.isArray(this.form[field])) this.form[field] = [];
+            return this.form[field];
+        },
+        syncTitleImage() {
+            this.form.title_image = (this.form.title_images && this.form.title_images[0]) || '';
+        },
+        questionImages(question, field = 'title_images') {
+            if (!question) return [];
+            let list = Array.isArray(question[field]) ? question[field] : [];
+            list = list.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim());
+            if (field === 'title_images' && !list.length && typeof question.title_image === 'string' && question.title_image.trim()) {
+                list = [question.title_image.trim()];
+            }
+            return Array.from(new Set(list)).slice(0, 3);
+        },
+        itemHasImages(item) {
+            return this.questionImages(item, 'title_images').length > 0
+                || this.questionImages(item, 'answer_images').length > 0
+                || this.questionImages(item, 'analysis_images').length > 0;
+        },
+        async pickImage(field = 'title_images') {
+            const list = this.imageListFor(field);
+            if (list.length >= 3) {
+                await showAlert('每类图片最多上传 3 张，请先移除一张再添加。');
+                return;
+            }
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = 'image/jpeg,image/png,image/webp,image/bmp,image/gif';
+            input.onchange = () => {
+                const file = input.files && input.files[0];
+                if (file) this.processImageFile(file, field, false);
+            };
+            input.click();
+        },
+        stopOcrRequest(reason = 'discard') {
+            if (!this.ocrCancelController) return;
+            this.ocrCancelController._wrongbookAbortReason = reason;
+            this.ocrCancelController.abort();
+            this.ocrCancelController = null;
+            this.form.ocrLoading = false;
+        },
+        discardOcrSession() {
+            const session = this.ocrSession || { image: '', text: '', beforeText: null };
+            if (!session.image && !session.text) {
+                this.form.ocrTextReceived = false;
+                return;
+            }
+            if (session.image) {
+                const list = this.imageListFor('title_images');
+                const index = list.indexOf(session.image);
+                if (index !== -1) list.splice(index, 1);
+                this.syncTitleImage();
+            }
+            if (session.text) {
+                const oldText = session.text;
+                const current = this.form.title_text || '';
+                const hasBefore = session.beforeText !== undefined && session.beforeText !== null;
+                const before = hasBefore ? String(session.beforeText) : '';
+                if (hasBefore && (current === before || current.startsWith(before + '\n'))) {
+                    // OCR 是追加写入的：恢复到识别前的题干，连用户在 OCR 段内的修改一起撤销。
+                    this.form.title_text = before;
+                } else if (hasBefore && before === '') {
+                    this.form.title_text = '';
+                } else if (current === oldText) {
+                    this.form.title_text = '';
+                } else if (current.endsWith('\n' + oldText)) {
+                    this.form.title_text = current.slice(0, -(oldText.length + 1)).replace(/\s+$/, '');
+                } else if (current.startsWith(oldText + '\n')) {
+                    this.form.title_text = current.slice(oldText.length + 1).replace(/^\s+/, '');
+                } else if (current.includes(oldText)) {
+                    this.form.title_text = current.replace(oldText, '')
+                        .replace(/\n{3,}/g, '\n\n').replace(/^\s+|\s+$/g, '');
+                }
+            }
+            this.ocrSession = { image: '', text: '', beforeText: null };
+            this.form.ocrTextReceived = false;
+        },
+        removeFormImage(field, index) {
+            const list = this.imageListFor(field);
+            if (index < 0 || index >= list.length) return;
+            const removed = list[index];
+            list.splice(index, 1);
+            if (field === 'title_images') {
+                this.syncTitleImage();
+                // 用户手动移除的正是刚才 OCR 上传的那张照片时，一并撤销它写入的题干文字，
+                // 避免出现“图片删掉了、错误识别文字还留在表单里”的半截状态。
+                if (!this.showEditModal && this.ocrSession && this.ocrSession.image
+                        && this.ocrSession.image === removed) {
+                    this.discardOcrSession();
+                }
+            }
+        },
+        appendFormImage(field, url) {
+            if (typeof url !== 'string' || !url.trim()) return;
+            const list = this.imageListFor(field);
+            const clean = url.trim();
+            if (!list.includes(clean) && list.length < 3) list.push(clean);
+            if (field === 'title_images') this.syncTitleImage();
+        },
+        async processImageFile(file, field = 'title_images', cameraFlow = false) {
             if (!file) return;
-            if (this.ocrCancelController) this.ocrCancelController.abort();
+            if (file.size && file.size > 32 * 1024 * 1024) {
+                await showAlert('图片不能超过 32 MB，请压缩后再上传。');
+                return;
+            }
+            const isTitle = field === 'title_images';
+            const replaceOcrSession = isTitle && cameraFlow;
+            if (replaceOcrSession) {
+                // 重新拍照/选择图片或退出后重选：自动撤销上一次 OCR 写入的题干和图片。
+                if (this.ocrCancelController) this.stopOcrRequest('replace');
+                this.discardOcrSession();
+            }
+            const list = this.imageListFor(field);
+            if (list.length >= 3) {
+                await showAlert('每类图片最多上传 3 张，请先移除一张再添加。');
+                return;
+            }
+            const useOcr = replaceOcrSession && String(this.settings.ocr_enabled) !== 'false';
+            if (!useOcr) {
+                try {
+                    const fd = new FormData();
+                    fd.append('file', file);
+                    const res = await axios.post('/api/upload_image', fd);
+                    this.appendFormImage(field, res.data.url);
+                    if (replaceOcrSession) {
+                        this.ocrSession = { image: res.data.url, text: '',
+                            beforeText: this.form.title_text || '' };
+                    }
+                } catch (err) {
+                    await showAlert((err.response && err.response.data && err.response.data.error)
+                        || '图片保存失败，请检查图片分辨率或稍后重试。');
+                }
+                return;
+            }
             const controller = new AbortController();
             this.ocrCancelController = controller;
             this.form.ocrLoading = true;
+            this.form.ocrTextReceived = false;
+            const beforeText = this.form.title_text || '';
             let imageSaved = false;
             try {
-                if (String(this.settings.ocr_enabled) === 'false') {
-                    const fd2 = new FormData();
-                    fd2.append('file', file);
-                    const res = await axios.post('/api/upload_image', fd2, { signal: controller.signal });
-                    this.form.title_image = res.data.url;
-                    imageSaved = true;
-                } else {
-                    // 同时进行 OCR 识别和上传
-                    const fd = new FormData();
-                    fd.append('file', file);
-                    const ocrRes = await axios.post('/api/ocr', fd, { signal: controller.signal });
-                    if (ocrRes.data.text) {
-                        this.form.title_text = (this.form.title_text ? this.form.title_text + '\n' : '') + ocrRes.data.text;
-                    }
-                    this.form.title_image = ocrRes.data.url;
-                    imageSaved = true;
+                const fd = new FormData();
+                fd.append('file', file);
+                const ocrRes = await axios.post('/api/ocr', fd, { signal: controller.signal });
+                const ocrText = typeof ocrRes.data.text === 'string' ? ocrRes.data.text : '';
+                if (ocrText) {
+                    this.form.ocrTextReceived = true;
+                    this.form.title_text = (this.form.title_text ? this.form.title_text + '\n' : '') + ocrText;
                 }
+                this.appendFormImage('title_images', ocrRes.data.url);
+                this.ocrSession = { image: ocrRes.data.url || '', text: ocrText, beforeText };
+                imageSaved = true;
             } catch (err) {
-                // OCR 失败时只上传图片
-                if (!imageSaved) {
-                    const fd2 = new FormData();
-                    fd2.append('file', file);
+                const aborted = controller.signal.aborted;
+                const abortReason = controller._wrongbookAbortReason || '';
+                // 被新照片替换或退出拍照模式时，旧请求直接丢弃，不能再把旧照片传上来。
+                if (aborted && (abortReason === 'replace' || abortReason === 'discard')) return;
+                const data = (err.response && err.response.data) || {};
+                const ocrDisabled = /关闭/.test(data.error || '');
+                const invalidImage = err.response && err.response.status === 400 && data.error && !ocrDisabled;
+                if (invalidImage) {
+                    await showAlert(data.error);
+                } else {
+                    // OCR 关闭、识别失败或用户取消识别时，退回普通上传保留合规原图。
                     try {
+                        const fd2 = new FormData();
+                        fd2.append('file', file);
                         const res = await axios.post('/api/upload_image', fd2);
-                        this.form.title_image = res.data.url;
+                        this.appendFormImage('title_images', res.data.url);
+                        this.ocrSession = { image: res.data.url || '', text: '', beforeText };
                         imageSaved = true;
                     } catch (uploadError) {
-                        if (!controller.signal.aborted) await showAlert('原图保存失败，请检查网络后重新选择图片。');
+                        if (!aborted) {
+                            await showAlert((uploadError.response && uploadError.response.data && uploadError.response.data.error)
+                                || '原图保存失败，请检查网络后重新选择图片。');
+                        }
                     }
                 }
-                if (!controller.signal.aborted) {
+                if (!aborted && !invalidImage) {
                     console.warn('OCR 识别失败', err);
                     await showAlert(imageSaved ? '文字识别失败，原图已保存，可手动补充题干。' : '文字识别失败且原图未能保存。');
                 }
@@ -2362,24 +2633,85 @@ const appOptions = {
                     this.ocrCancelController = null;
                     this.form.ocrLoading = false;
                 }
+                this.syncTitleImage();
             }
         },
         async handleImportFile(e) {
             const file = e.target.files && e.target.files[0];
             e.target.value = '';
-            if (!file) return;
+            if (!file || this.importLoading) return;
             this.importLoading = true;
             this.importMessage = '';
             try {
                 const fd = new FormData();
                 fd.append('file', file);
                 const res = await axios.post('/api/import/document', fd);
-                this.importPreview = (res.data.questions || []).map(q => ({ ...q, checked: true }));
-                this.importMessage = `${res.data.filename} · ${res.data.mode} · 共解析出 ${res.data.count} 道题`;
+                this.verificationFile = file;
+                this.verificationImport = false;
+                this.paperMeta = {name:file.name,kind:'模拟卷'};
+                this.importPreview = (res.data.questions || []).map((q,index) => ({ ...q, index, checked: true }));
+                const notices = Array.isArray(res.data.notices) && res.data.notices.length
+                    ? ' · ' + res.data.notices.join('；') : '';
+                this.importMessage = `${res.data.filename} · ${res.data.mode} · 共解析出 ${res.data.count} 道题${notices}`;
             } catch (err) {
                 await showAlert((err.response && err.response.data && err.response.data.error) || '文件解析失败');
             } finally {
                 this.importLoading = false;
+            }
+        },
+        async aiCleanImportQuestions() {
+            if (this.aiImportCleanLoading) return;
+            const selected = this.importPreview.filter(q => q.checked);
+            if (!selected.length) {
+                await showAlert('请先勾选需要 AI 整理的题目');
+                return;
+            }
+            const candidates = selected.filter(q => !q.aiCleaned);
+            if (!candidates.length) {
+                await showAlert('勾选的题目已经整理过，可直接手动修改；如需重新整理，可取消勾选再重新勾选。');
+                return;
+            }
+            // 每次最多 10 题，避免一次等待过久；剩余的可以再点一次继续整理。
+            const batch = candidates.slice(0, 10);
+            this.aiImportCleanLoading = true;
+            try {
+                const res = await axios.post('/api/import/ai_clean', {
+                    questions: batch.map(q => ({
+                        index: q.index,
+                        title_text: q.title_text || '',
+                        options: Array.isArray(q.options) ? q.options : [],
+                        correct_answer: q.correct_answer || '',
+                        analysis: q.analysis || ''
+                    }))
+                });
+                let changed = 0;
+                for (const item of (res.data.items || [])) {
+                    const target = this.importPreview.find(q => q.index === item.index);
+                    if (!target) continue;
+                    if (typeof item.title_text === 'string' && item.title_text.trim()) target.title_text = item.title_text.trim();
+                    if (Array.isArray(item.options)) {
+                        target.options = item.options.map(option => String(option).trim()).filter(Boolean);
+                    }
+                    if (typeof item.correct_answer === 'string') target.correct_answer = item.correct_answer.trim();
+                    if (typeof item.analysis === 'string') target.analysis = item.analysis.trim();
+                    target.aiCleaned = true;
+                    changed += 1;
+                }
+                const baseMessage = (this.importMessage || '').replace(/ · AI 已整理 \d+ 题$/, '');
+                if (changed) this.importMessage = baseMessage + ` · AI 已整理 ${changed} 题`;
+                const remaining = selected.filter(q => !q.aiCleaned).length;
+                if (!changed) {
+                    await showAlert('AI 未返回可用结果，请稍后重试或使用当前解析结果。');
+                } else if (remaining > 0) {
+                    await showAlert(`AI 已整理 ${changed} 道题，还有 ${remaining} 道未整理，可再次点击「AI 整理选中题」继续。`);
+                } else {
+                    await showAlert(`AI 已整理 ${changed} 道题，请核对文字和公式后再确认导入。`);
+                }
+            } catch (err) {
+                await showAlert((err.response && err.response.data && err.response.data.error)
+                    || 'AI 整理失败，请检查大模型配置或稍后重试。');
+            } finally {
+                this.aiImportCleanLoading = false;
             }
         },
         cancelImport() {
@@ -2387,7 +2719,8 @@ const appOptions = {
             this.importMessage = '';
         },
         async saveImportedQuestions() {
-            const selected = this.importPreview.filter(q => q.checked && (q.title_text || '').trim());
+            const selected = this.importPreview.filter(q => q.checked
+                && ((q.title_text || '').trim() || this.questionImages(q, 'title_images').length));
             if (!selected.length) {
                 await showAlert('请至少勾选一道题');
                 return;
@@ -2396,12 +2729,40 @@ const appOptions = {
                 await showAlert('请先在错题录入页选择学科');
                 return;
             }
+            if (this.verificationImport) {
+                const verificationItems = selected.filter(q => (q.title_text || '').trim());
+                if (!verificationItems.length) {
+                    await showAlert('作为验证题源保存时需要题干文本，请勿只勾选纯图片题。');
+                    return;
+                }
+                const data = new FormData();
+                data.append('file',this.verificationFile);
+                data.append('data',JSON.stringify({...this.paperMeta,subject_id:this.form.subject_id,items:verificationItems}));
+                try {
+                    await axios.post('/api/verification/papers',data);
+                    this.cancelImport();
+                    await showAlert('已保存验证题及可回查的原卷。');
+                } catch(e) { await showAlert(e.response?.data?.error || '试卷保存失败'); }
+                return;
+            }
             const subject = this.subjects.find(s => s.id === this.form.subject_id);
             if (!await askConfirm(`确认将 ${selected.length} 道题导入「${subject ? subject.name : ''}」？`)) return;
             try {
                 const res = await axios.post('/api/import/save', {
                     subject_id: this.form.subject_id,
-                    questions: selected.map(q => ({ title_text: q.title_text }))
+                    questions: selected.map(q => {
+                        const titleImages = this.questionImages(q, 'title_images');
+                        return {
+                            title_text: (q.title_text || '').trim(),
+                            title_image: titleImages[0] || '',
+                            title_images: titleImages,
+                            options: Array.isArray(q.options) ? q.options : [],
+                            correct_answer: (q.correct_answer || '').trim(),
+                            analysis: (q.analysis || '').trim(),
+                            answer_images: this.questionImages(q, 'answer_images'),
+                            analysis_images: this.questionImages(q, 'analysis_images')
+                        };
+                    })
                 });
                 await showAlert(`成功导入 ${res.data.saved} 道题`);
                 this.cancelImport();
@@ -2442,6 +2803,12 @@ const appOptions = {
             } finally {
                 this.typicalLoading = false;
             }
+        },
+        traceEvidenceLabel(point) {
+            if (!point.evidence_verified) return '原文证据不足';
+            if (point.evidence_source === 'user_answer') return '我的作答原文';
+            if (point.evidence_source === 'title_text') return '题干原文';
+            return '输入中核对到的原文';
         },
         async openTrace(question) {
             if (!question || !question.id) return;
@@ -2869,7 +3236,7 @@ const appOptions = {
             }
         },
         async saveQuestion() {
-            if (!this.form.title_text && !this.form.title_image) {
+            if (!(this.form.title_text || '').trim() && !this.questionImages(this.form, 'title_images').length) {
                 await showAlert('请输入题干文本或上传图片');
                 return;
             }
@@ -2892,6 +3259,10 @@ const appOptions = {
                     }
                 }
                 if (!duplicateConfirmed && !await askConfirm('确认保存这道错题？')) return;
+                this.form.title_images = this.questionImages(this.form, 'title_images');
+                this.form.answer_images = this.questionImages(this.form, 'answer_images');
+                this.form.analysis_images = this.questionImages(this.form, 'analysis_images');
+                this.form.title_image = this.form.title_images[0] || '';
                 if (this.form.id) {
                     await axios.put(`/api/questions/${this.form.id}`, this.form);
                 } else {
@@ -2914,6 +3285,8 @@ const appOptions = {
         },
         async resetForm(confirmReset = true) {
             if (confirmReset && entryDraftHasContent(this.form) && !await askConfirm('确认清空当前录入内容和本地草稿？')) return;
+            if (this.ocrCancelController) this.stopOcrRequest('discard');
+            this.ocrSession = { image: '', text: '', beforeText: null };
             this.form = this.emptyForm();
             this.duplicateQuestions = [];
             if (this.subjects.length) this.form.subject_id = this.subjects[0].id;
@@ -2926,11 +3299,20 @@ const appOptions = {
         // 录入方式选择：进入某种方式前先清掉上一轮的临时状态，
         // 避免残留的图片、OCR 文案或导入预览串到新的录入里。
         chooseInputMode(mode) {
+            if (this.inputMode === 'camera' && mode !== 'camera') {
+                if (this.ocrCancelController) this.stopOcrRequest('discard');
+                this.discardOcrSession();
+            }
             this.importMessage = '';
             this.importPreview = [];
             this.inputMode = mode;
         },
         exitInputMode() {
+            if (this.inputMode === 'camera') {
+                if (this.ocrCancelController) this.stopOcrRequest('discard');
+                // 用户按错照片后返回重选时，自动删除该照片及 OCR 写入的题干，无需手动重置。
+                this.discardOcrSession();
+            }
             this.inputMode = '';
             this.importMessage = '';
             this.importPreview = [];
@@ -3017,8 +3399,69 @@ const appOptions = {
         confirmKps() {
             this.showKpSelector = false;
         },
+        practiceOriginal(q) {
+            this.detailQuestion = null;
+            this.currentNav = 'review';
+            this.reviewSelectedKp = null;
+            this.openReviewQuestion(q);
+        },
+        async openVerification(q) {
+            try {
+                const original = q.title_text ? q : (await axios.get('/api/questions/'+q.id)).data;
+                const {data} = await axios.get('/api/questions/'+q.id+'/verification');
+                if (!data.causes.length) { await showAlert('请先在知识溯源中确认具体原因，或在错题中记录错因。'); return; }
+                this.mindMapModal.show = false;
+                this.detailQuestion = null;
+                const savedProfile = data.profile || {};
+                this.verifySetup = {
+                    original,
+                    profile: {
+                        province: typeof savedProfile.province === 'string' ? savedProfile.province : '',
+                        city: typeof savedProfile.city === 'string' ? savedProfile.city : ''
+                    },
+                    causes: data.causes,
+                    cause: data.causes[0],
+                    empty: false,
+                    expanded: false
+                };
+            } catch(e) { await showAlert('读取验证条件失败'); }
+        },
+        async findVerification(mode) {
+            const setup = this.verifySetup;
+            if (!setup || this.verificationBusy) return;
+            this.verificationBusy = true;
+            try {
+                const {data} = await axios.post('/api/questions/'+setup.original.id+'/verification',{mode,profile:setup.profile,cause:setup.cause});
+                if (this.verifySetup !== setup) return;
+                if (!data.exercise) {
+                    setup.empty = true;
+                    setup.message = data.message || (mode==='ai'
+                        ? 'AI 生成的题目与已有题目重复，请重试。'
+                        : '暂时没有找到合适的验证题，请重试、换一个错因，或让 AI 重新生成。');
+                    return;
+                }
+                this.verifySetup = null;
+                this.currentNav = 'review';
+                this.openReviewQuestion({...data.exercise,original:setup.original});
+            } catch(e) { await showAlert(e.response?.data?.error || '选题失败，请检查模型设置或重试'); }
+            finally { this.verificationBusy = false; }
+        },
+        returnVerification(q) {
+            this.backToReviewHome();
+            this.openQuestion(q);
+        },
         openQuestion(q) {
-            this.detailQuestion = q;
+            this.verificationHistory = [];
+            axios.get('/api/questions/'+q.id+'/verification').then(({data})=>{
+                if (this.detailQuestion?.id === q.id) this.verificationHistory = data.history;
+            }).catch(()=>{});
+            this.detailQuestion = {
+                ...q,
+                title_images: this.questionImages(q, 'title_images'),
+                answer_images: this.questionImages(q, 'answer_images'),
+                analysis_images: this.questionImages(q, 'analysis_images'),
+                options: Array.isArray(q.options) ? q.options : []
+            };
             this.$nextTick(() => this.renderMath());
         },
         editQuestion(q) {
@@ -3028,6 +3471,11 @@ const appOptions = {
             }
             this.showEditModal = true;
             this.form = JSON.parse(JSON.stringify(q));
+            this.form.title_images = this.questionImages(q, 'title_images');
+            this.form.answer_images = this.questionImages(q, 'answer_images');
+            this.form.analysis_images = this.questionImages(q, 'analysis_images');
+            this.form.title_image = this.form.title_images[0] || '';
+            this.form.options = Array.isArray(this.form.options) ? this.form.options : [];
             // 记录读取时的版本，提交时用于发现其他标签页的修改
             this.form.expected_updated_at = q.updated_at || '';
         },
@@ -3039,7 +3487,7 @@ const appOptions = {
         },
         async saveEditQuestion() {
             if (this.editSaving) return;
-            if (!this.form.title_text && !this.form.title_image) {
+            if (!(this.form.title_text || '').trim() && !this.questionImages(this.form, 'title_images').length) {
                 await showAlert('题干文本和图片不能都为空');
                 return;
             }
@@ -3048,6 +3496,10 @@ const appOptions = {
             this.editSaving = true;
             let savedSuccessfully = false;
             try {
+                this.form.title_images = this.questionImages(this.form, 'title_images');
+                this.form.answer_images = this.questionImages(this.form, 'answer_images');
+                this.form.analysis_images = this.questionImages(this.form, 'analysis_images');
+                this.form.title_image = this.form.title_images[0] || '';
                 await axios.put(`/api/questions/${this.form.id}`, this.form);
                 savedSuccessfully = true;
                 this.closeEditModal(true);
@@ -3192,7 +3644,9 @@ const appOptions = {
             if (this._addingSubject) return;   // 连点确认时不重复创建
             this._addingSubject = true;
             try {
-                await axios.post('/api/subjects', { name });
+                const { data: subject } = await axios.post('/api/subjects', { name });
+                if (this.currentNav === 'input') this.form.subject_id = subject.id;
+                if (this.currentNav === 'settings') this.selectSubjectDir(subject);
             } catch (e) {
                 this.addSubjectError = (e.response && e.response.data && e.response.data.error) || '添加失败，请重试';
                 this._addingSubject = false;
@@ -3234,41 +3688,51 @@ const appOptions = {
                 this.settingsKpHint = '';
             }
             // 各视图的学科筛选如果正指着被删的学科，复位成「全部」
-            for (const obj of [this.filter, this.weakFilter, this.graphFilter,
-                               this.reportFilter, this.reviewFilter]) {
+            for (const obj of [this.filter, this.analysisFilter, this.graphFilter,
+                               this.reviewFilter]) {
                 if (obj && obj.subject_id === s.id) obj.subject_id = null;
             }
             await this.loadSubjects();
             await this.loadKnowledgePoints();
             await this.loadWeak();
         },
-        openKpManager() {
-            this.kpSearch = '';
-            this.showKpManager = true;
+        async deleteCurrentSubject() {
+            const subject = this.subjects.find(s => s.id === this.kpForm.subject_id);
+            if (!subject) return;
+            this.showDeleteSubjectModal = true;
+            await this.pickDeleteSubject(subject);
         },
-        closeKpManager() {
-            this.showKpManager = false;
-            this.kpSearch = '';
-            this.settingsKpHint = '';
-            this.kpForm.parent_id = null;
+        async openDirectoryPopup(kind, event, node = null) {
+            const popup = kind === 'subject' ? this.$refs.subjectPopup : this.$refs.nodePopup;
+            const trigger = event.currentTarget;
+            if (popup.matches(':popover-open') && this._popupTrigger === trigger) { popup.hidePopover(); return; }
+            this._popupTrigger = trigger;
+            this.dirMenuNode = node;
+            this.subjectQuery = '';
+            popup.showPopover({source:trigger});
+            await this.$nextTick();
+            const rect = trigger.getBoundingClientRect();
+            const left = kind === 'subject' ? rect.left : rect.right - popup.offsetWidth;
+            popup.style.left = Math.max(8, Math.min(left, innerWidth - popup.offsetWidth - 8)) + 'px';
+            popup.style.top = Math.max(8, rect.bottom + popup.offsetHeight + 8 <= innerHeight
+                ? rect.bottom + 4 : rect.top - popup.offsetHeight - 4) + 'px';
+            popup.querySelector('input,button')?.focus({preventScroll:true});
         },
-        selectSubjectDir(s) {
-            this.kpForm.subject_id = s.id;
-            this.kpForm.parent_id = null;
-            this.settingsKpHint = '';
-            this.$nextTick(() => {
-                const input = this.$refs.settingsKpInput;
-                if (input) input.focus();
-            });
+        removeDirectoryNode() {
+            this.$refs.nodePopup.hidePopover();
+            this.deleteDirKp(this.dirMenuNode);
+        },
+        selectSubjectDir(subject) {
+            this.$refs?.subjectPopup?.hidePopover();
+            this.$refs?.nodePopup?.hidePopover();
+            this.kpForm.subject_id = subject.id;
+            this.kpForm.name = '';
+            this.kpSearch = '';
+            this.clearDirParent();
+            this.dirExpanded = { ...this.dirExpanded, ['s' + subject.id]: true };
         },
         async openKpDetail(kp) {
             if (!kp) return;
-            // 从「管理知识点」弹窗里点进详情时，先把底层弹窗收起来：
-            // 两层弹窗同层级会互相遮挡，且下层的全屏遮罩会吃掉点击，
-            // 表现就是反复点没反应、页面像卡死。
-            // 记下它，详情关闭后自动恢复，用户回到原来的知识树。
-            this.reopenKpManagerAfterDetail = this.showKpManager;
-            this.showKpManager = false;
             const byId = {};
             this.knowledgePoints.forEach(k => { byId[k.id] = k; });
             const names = [kp.name];
@@ -3302,12 +3766,12 @@ const appOptions = {
         // 关闭知识点详情；若它是由「管理知识点」里点开的，回到知识树
         closeKpDetail() {
             this.kpDetail.show = false;
-            if (this.reopenKpManagerAfterDetail) {
-                this.reopenKpManagerAfterDetail = false;
-                this.showKpManager = true;
-            }
         },
         toggleDirRow(row) {
+            if (this.kpSearch.trim() && !row.isSubject) {
+                this.dirSearchCollapsed[row.node.id] = row.expanded;
+                return;
+            }
             if (row.isSubject) {
                 const key = 's' + row.node.id;
                 this.dirExpanded = { ...this.dirExpanded, [key]: !this.dirExpanded[key] };
@@ -3317,26 +3781,18 @@ const appOptions = {
                 this.dirExpanded = { ...this.dirExpanded, [row.node.id]: !this.dirExpanded[row.node.id] };
             }
         },
-        startRootKp(subject) {
-            this.kpForm.subject_id = subject.id;
-            this.kpForm.parent_id = null;
-            this.settingsKpHint = subject.name;
-            this.$nextTick(() => {
-                const input = this.$refs.settingsKpInput;
-                if (input) input.focus();
-            });
-        },
-        startDirChild(kp) {
-            this.kpForm.subject_id = kp.subject_id;
-            this.kpForm.parent_id = kp.id;
-            this.settingsKpHint = kp.name;
-            this.$nextTick(() => {
-                const input = this.$refs.settingsKpInput;
-                if (input) input.focus();
-            });
+        beginDirAdd(parent) {
+            this.$refs.nodePopup?.hidePopover();
+            this.dirAdding = true;
+            this.kpForm.parent_id = parent?.id || null;
+            this.kpForm.name = '';
+            this.settingsKpHint = parent?.name || '';
+            this.$nextTick(() => document.getElementById('dir-new-name')?.focus());
         },
         clearDirParent() {
+            this.dirAdding = false;
             this.kpForm.parent_id = null;
+            this.kpForm.name = '';
             this.settingsKpHint = '';
         },
         subjectKpCount(sid) {
@@ -3355,6 +3811,7 @@ const appOptions = {
             }
         },
         async addDirKp() {
+            if (this.dirSaving) return;
             const name = (this.kpForm.name || '').trim();
             if (!name) {
                 await showAlert('请输入知识点名称');
@@ -3364,6 +3821,7 @@ const appOptions = {
                 await showAlert('请先选择或展开一个学科');
                 return;
             }
+            this.dirSaving = true;
             try {
                 const parent = this.knowledgePoints.find(k => k.id === this.kpForm.parent_id);
                 const res = await axios.post('/api/knowledge_points', {
@@ -3373,6 +3831,8 @@ const appOptions = {
                     level: parent ? parent.level + 1 : 0
                 });
                 const created = res.data;
+                await this.loadKnowledgePoints();
+                if (created.subject_id !== this.kpForm.subject_id) return;
                 // 展开新节点所在的完整路径，并清掉搜索词，确保立刻可见
                 const expand = {};
                 if (created.parent_id) {
@@ -3392,7 +3852,7 @@ const appOptions = {
                 this.kpForm.name = '';
                 this.lastAddedKpId = created.id;
                 this.clearDirParent();
-                await this.loadKnowledgePoints();
+                this.$nextTick(() => this.$refs.dirTree?.querySelector('[data-node="' + created.id + '"]')?.scrollIntoView({block:'nearest'}));
                 await this.loadWeak();
                 // 让新节点闪现一下，方便定位
                 setTimeout(() => {
@@ -3401,7 +3861,7 @@ const appOptions = {
             } catch (e) {
                 const msg = (e.response && e.response.data && e.response.data.error) || '添加失败';
                 await showAlert(msg);
-            }
+            } finally { this.dirSaving = false; }
         },
         async deleteDirKp(kp) {
             if (!await askConfirm(`确定删除知识点「${kp.name}」？其下子知识点会一并删除。`,
@@ -3424,10 +3884,6 @@ const appOptions = {
             await axios.post('/api/settings', this.settings);
             this.showLlmModal = false;
             await showAlert('大模型配置已保存');
-        },
-        renderedTitle(text) {
-            // 简单转义 HTML
-            return (text || '').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
         },
         renderMath() {
             if (typeof window !== 'undefined' && window.renderMathInElement) {
@@ -3495,6 +3951,17 @@ const UiIcon = {
 };
 
 const app = createApp(appOptions);
+app.component('question-preview', {
+    props: ['textHtml', 'imageUrl', 'imageUrls'],
+    computed: {
+        previewImages() {
+            const list = Array.isArray(this.imageUrls) ? this.imageUrls.filter(Boolean) : [];
+            if (!list.length && this.imageUrl) return [this.imageUrl];
+            return Array.from(new Set(list)).slice(0, 3);
+        }
+    },
+    template: '<span class="question-preview"><span v-if="previewImages.length" class="q-thumb-stack"><img v-for="url in previewImages" :key="url" :src="url" loading="lazy" alt=""><span v-if="previewImages.length > 1" class="q-thumb-count">{{ previewImages.length }}</span></span><span class="preview-excerpt" v-html="textHtml || \'图片题\'"></span></span>'
+});
 app.component('app-logo', AppLogo);
 app.component('ui-icon', UiIcon);
 

@@ -31,7 +31,7 @@ const { chromium } = require(process.env.PW_CORE);
         }
         await page.goto(process.env.APP_URL);
         await login('browseruser');
-        const onboarding = page.getByRole('dialog', { name: '先建立学科和知识点' });
+        const onboarding = page.getByRole('dialog', { name: '选择录入方式' });
         await onboarding.waitFor();
         await page.getByRole('button', { name: '下一步', exact: true }).click();
         await page.getByRole('heading', { name: '录入第一道错题' }).waitFor();

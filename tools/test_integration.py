@@ -146,8 +146,11 @@ chk('OCR 解析过滤低置信度结果', text == '保留文本', text)
 # --- /api/ocr 调用链：mock 引擎时返回文本并保存图片 ---
 webapp.PADDLE_AVAILABLE = True
 webapp.ocr_image = lambda image_path: '识别出的题干'
+from PIL import Image
+_png = io.BytesIO()
+Image.new('RGB', (320, 120), 'white').save(_png, 'PNG')
 r = client.post('/api/ocr', data={
-    'file': (io.BytesIO(b'\x89PNG\r\n\x1a\n' + b'\x00' * 16), 'scan.png')
+    'file': (io.BytesIO(_png.getvalue()), 'scan.png')
 }, content_type='multipart/form-data')
 ocr_data = body(r)
 chk('OCR 接口返回识别文本', r.status_code == 200 and ocr_data.get('text') == '识别出的题干', ocr_data)

@@ -40,3 +40,12 @@ static/vendor/katex/fonts/*.woff
 # OS
 Thumbs.db
 .DS_Store
+
+# 本地论文、截图与写作辅助材料（不随项目上传）
+/论文/
+app-py-module-review.md
+tools/_build_paper*.py
+tools/clean_thesis_raster_diagrams.py
+tools/embed_svg_diagrams.py
+tools/prepare_thesis_diagram_refresh.py
+tools/render_thesis_diagrams.js

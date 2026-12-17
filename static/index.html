@@ -32,7 +32,7 @@
             <h1>错题本知识溯源整理助手</h1>
             <p class="auth-brand-desc">记录错题、定位薄弱知识点、规划复习，形成从整理到掌握的完整闭环。</p>
             <ul class="auth-brand-points">
-                <li><ui-icon name="scan-text"></ui-icon><span>拍照与 PDF / DOCX 自动识别</span></li>
+                        <li><ui-icon name="scan-text"></ui-icon><span>拍照与 PDF / Word 自动识别</span></li>
                 <li><ui-icon name="git-branch"></ui-icon><span>知识溯源定位错误根因</span></li>
                 <li><ui-icon name="chart-line"></ui-icon><span>薄弱分析与复习计划</span></li>
             </ul>
@@ -77,20 +77,20 @@
         <div class="modal-body confirm-body onboarding-card">
             <div class="confirm-head">
                 <span class="confirm-icon is-info"><ui-icon name="sparkles"></ui-icon></span>
-                <h3 id="onboarding-title">{{ onboardingStep === 0 ? '先建立学科和知识点' : onboardingStep === 1 ? '录入第一道错题' : '开始复习，形成学习闭环' }}</h3>
+                <h3 id="onboarding-title">{{ onboardingStep === 0 ? '选择录入方式' : onboardingStep === 1 ? '录入第一道错题' : '开始复习，形成学习闭环' }}</h3>
             </div>
-            <p v-if="onboardingStep === 0" class="confirm-message">到「学科设置」建立一个学科，再按课程目录添加知识点。之后录题和查看薄弱分析时，就能按学科整理。</p>
-            <p v-else-if="onboardingStep === 1" class="confirm-message">手动输入题目、你的错误答案、正确答案和解析。拍照或试卷导入也可以，识别后记得核对文字。</p>
+            <p v-if="onboardingStep === 0" class="confirm-message">可以手动输入、拍照识题或导入试卷。首次录题时可以直接新建学科，之后到「学科与知识点」整理章节。</p>
+            <p v-else-if="onboardingStep === 1" class="confirm-message">手动输入题目、你的错误答案、正确答案和解析。</p>
             <p v-else class="confirm-message">将题目关联知识点后，可查看溯源、安排复习。复习结果来自你对照答案后的自评，系统不会自动判卷。</p>
             <div class="onboarding-progress"><span v-for="step in 3" :key="step" :class="{active: step === onboardingStep + 1}"></span></div>
             <div class="confirm-actions">
                 <button type="button" class="btn" @click="markOnboardingSeen">跳过引导</button>
                 <button type="button" class="btn-primary" v-if="onboardingStep < 2" @click="onboardingNext">下一步</button>
-                <button type="button" class="btn-primary" v-else @click="onboardingOpenRecommendedAction">{{ onboardingActionLabel() }}</button>
+                <button type="button" class="btn" @click="onboardingOpenRecommendedAction">{{ onboardingActionLabel() }}</button>
             </div>
         </div>
     </div>
-    <div class="app-shell">
+    <div class="app-shell" :inert="graphDetail.show">
         <aside class="app-sidebar" :class="{open: mobileMenuOpen}">
             <button type="button" class="mobile-close" @click="mobileMenuOpen=false" aria-label="关闭菜单"><ui-icon name="x"></ui-icon></button>
             <div class="side-brand">
@@ -127,7 +127,7 @@
                 <div class="mobile-page-title">{{ currentNavLabel }}</div>
                 <button type="button" class="mobile-user-btn" @click="openAccountModal" aria-label="账号设置"><ui-icon name="user"></ui-icon></button>
             </div>
-            <header class="app-header">
+            <header v-if="currentNav !== 'input'" class="app-header">
                 <div class="header-title">
                     <h1>{{ currentNavLabel }}</h1>
                     <p class="slogan">{{ currentNavHint }}</p>
@@ -141,56 +141,39 @@
         </div>
         <!-- 仪表盘 -->
         <section v-if="currentNav==='dashboard'" class="section dashboard-section">
-            <div class="workspace-heading"><div><h2>今天，从一道错题开始</h2><p>查看待办与薄弱点，安排这一轮学习。</p></div><button class="btn-primary" @click="goTo('input')">录入新错题</button></div>
-            <div class="kpi-grid">
-                <div class="card kpi">
-                    <div class="card-title">总错题数</div>
-                    <div class="card-value">{{ dashboardStats.total }}</div>
-                </div>
-                <div class="card kpi">
-                    <div class="card-title">未掌握</div>
-                    <div class="card-value">{{ unmasteredCount }}</div>
-                </div>
-                <div class="card kpi">
-                    <div class="card-title">今日待复习</div>
-                    <div class="card-value">{{ reviewPlanCounts.today }}</div>
-                </div>
-                <div class="card kpi">
-                    <div class="card-title">逾期计划</div>
-                    <div class="card-value">{{ reviewPlanCounts.overdue }}</div>
-                </div>
-            </div>
-
+            <div class="workspace-heading"><h2>学习首页</h2><button class="btn" @click="goTo('settings')">学科与知识点</button></div>
             <div class="dashboard-grid">
-                <section class="panel">
+                <section class="panel home-review">
                     <div class="panel-head">
-                        <h3>今日复习</h3>
-                        <button type="button" class="btn-primary" @click="goTo('review')">开始复习</button>
+                        <div><h3>今日复习</h3><p class="plan-counts">今日到期 {{ reviewPlanGroups.today.length }} 条计划 · 逾期 {{ reviewPlanGroups.overdue.length }} 条计划</p></div>
+                        <button v-if="duePlans.length" class="btn-primary" :disabled="planOpening" @click="startPlan(duePlans[0], duePlans)">开始本轮复习</button>
+                        <button v-else-if="!dashboardStats.total" class="btn-primary" @click="goTo('input')">录入第一道错题</button>
+                        <button v-else class="btn" @click="backToReviewHome(); goTo('review')">自主复习</button>
                     </div>
-                    <div v-if="reviewPlans.length" class="question-list">
-                        <div class="q-item" v-for="p in reviewPlans.slice(0,5)" :key="p.id" @click="goTo('review')">
-                            <div class="q-title">{{ p.question_text || '(无标题)' }}</div>
-                            <div class="q-meta"><span class="tag">{{ p.plan_date }}</span></div>
-                        </div>
+                    <div v-if="duePlans.length" class="question-list">
+                        <button type="button" class="q-item" v-for="p in duePlans.slice(0,5)" :key="p.id" :disabled="planOpening" @click="startPlan(p)">
+                            <question-preview :text-html="latexHtml((p.question_text || '').trim())" :image-url="p.title_image" :image-urls="p.title_images"></question-preview>
+                            <span class="q-meta"><span class="tag">{{ p.plan_date }}</span></span>
+                        </button>
                     </div>
-                    <p v-else class="empty-tip">今天没有待复习计划。</p>
+                    <p v-else class="empty-tip">{{ dashboardStats.total ? '今天没有到期或逾期计划，可以自主选择知识点复习。' : '录入错题后，就可以安排复习计划。' }}</p>
                 </section>
                 <section class="panel">
                     <div class="panel-head">
-                        <h3>薄弱知识点 TOP3</h3>
-                        <button type="button" class="btn" @click="goTo('weak')">查看分析</button>
+                        <h3>{{ homeSubjectName }}薄弱知识点 TOP3</h3>
+                        <button type="button" class="btn" @click="openHomeAnalysis">查看分析</button>
                     </div>
                     <ul class="weak-top-list">
-                        <li v-for="w in weakPoints.slice(0,3)" :key="w.id">
+                        <li v-for="w in homeWeakPoints" :key="w.id">
                             <div class="weak-top-row">
                                 <span class="weak-top-name">{{ w.name }}</span>
-                                <span class="weak-top-score" :class="'lv-' + weakLevel(w.weak_index)">{{ w.weak_index }}</span>
+                                <span class="weak-top-score" :class="'lv-' + weakLevel(w.weak_index)">{{ weakLabel(w.weak_index) }}</span>
                             </div>
                             <div class="weak-top-bar">
                                 <span :style="{width: Math.min(100, w.weak_index * 10) + '%'}" :class="'lv-' + weakLevel(w.weak_index)"></span>
                             </div>
                         </li>
-                        <li v-if="weakPoints.length===0" class="empty-tip" style="border:0;background:none;padding:var(--space-4)">
+                        <li v-if="!homeWeakPoints.length" class="empty-tip" style="border:0;background:none;padding:var(--space-4)">
                             暂无数据，先录入几道错题吧
                         </li>
                     </ul>
@@ -203,9 +186,9 @@
                     <button type="button" class="btn" @click="goTo('library')">全部错题</button>
                 </div>
                 <div class="question-list">
-                    <div v-if="!recentQuestions.length" class="workspace-empty"><h4>你的错题积累从这里开始</h4><p>录入题目并关联知识点，之后就能安排复习、追踪进步。</p><button class="btn" @click="goTo('input')">去录入第一道题</button></div>
-                    <div class="q-item" v-for="q in recentQuestions" :key="q.id" @click="openQuestion(q)">
-                        <div class="q-title">{{ q.title_text || '(无标题)' }}</div>
+                    <div v-if="!recentQuestions.length" class="workspace-empty"><h4>你的错题积累从这里开始</h4><p>录入题目并关联知识点，之后就能安排复习、追踪进步。</p></div>
+                    <div class="q-item" v-for="q in recentQuestions" :key="q.id">
+                        <button class="question-title-button" type="button" @click="openQuestion(q)"><question-preview :text-html="latexHtml((q.title_text || '').trim())" :image-url="q.title_image" :image-urls="q.title_images"></question-preview></button>
                         <div class="q-meta">
                             <span class="tag">{{ q.subject_name || '未分类' }}</span>
                             <span class="tag" :class="'status-'+q.status">{{ statusText(q.status) }}</span>
@@ -217,7 +200,7 @@
 
         <!-- 错题录入 -->
         <section v-if="currentNav==='input'" class="section workspace-page input-workspace">
-            <div class="workspace-heading"><div><h2>把这次错误留下来</h2><p>录入题目、核对答案，再关联知识点。拍照和文件识别后，请检查识别内容。</p></div></div>
+            <h1>录入错题</h1>
             <div v-if="draftAvailable" class="draft-notice">
                 <h3>发现未提交的录入草稿</h3>
                 <p>草稿只保存在当前浏览器，并按账号分别保存。恢复后可继续修改，再保存到错题库。</p>
@@ -234,7 +217,6 @@
 
             <!-- 第一步：选择录入方式 -->
             <div v-if="!inputMode && !draftAvailable" class="input-mode-picker">
-                <p class="input-mode-lead">选择一种录入方式开始</p>
                 <div class="input-mode-grid">
                     <button type="button" class="input-mode-card" @click="chooseInputMode('manual')">
                         <span class="input-mode-icon"><ui-icon name="pencil-line"></ui-icon></span>
@@ -243,12 +225,12 @@
                     </button>
                     <button type="button" class="input-mode-card" @click="chooseInputMode('camera')">
                         <span class="input-mode-icon"><ui-icon name="camera"></ui-icon></span>
-                        <span class="input-mode-name">拍照输入</span>
+                        <span class="input-mode-name">拍照识题</span>
                         <span class="input-mode-desc">拍摄或选择题目图片，自动 OCR 识别</span>
                     </button>
                     <button type="button" class="input-mode-card" @click="chooseInputMode('file')">
                         <span class="input-mode-icon"><ui-icon name="file-up"></ui-icon></span>
-                        <span class="input-mode-name">文件上传</span>
+                        <span class="input-mode-name">导入试卷</span>
                         <span class="input-mode-desc">导入 PDF / Word 试卷，批量拆分题目</span>
                     </button>
                 </div>
@@ -260,37 +242,34 @@
                 <p v-else class="form-hint" role="status">{{ draftSaving ? '正在保存草稿…' : (draftSavedAt ? '草稿已保存到本机浏览器 · ' + new Date(draftSavedAt).toLocaleTimeString() : '输入后自动保存草稿；正式保存错题后自动清除草稿。') }}</p>
                 <div class="form-row">
                     <label>学科</label>
-                    <select v-model="form.subject_id">
+                    <button v-if="!subjects.length" type="button" class="btn" @click="openAddSubjectModal">新建学科</button>
+                    <select v-else v-model="form.subject_id">
                         <option v-for="s in subjects" :key="s.id" :value="s.id">{{ s.name }}</option>
                     </select>
                 </div>
 
                 <!-- 拍照输入 -->
                 <div v-if="inputMode==='camera'" class="form-row">
-                    <label>题目图片</label>
+                    <label>题目图片（最多 3 张）</label>
                     <div class="upload-actions">
                         <button type="button" class="upload-btn camera-btn" @click="openCamera"><ui-icon name="camera"></ui-icon><span>拍摄题目</span></button>
-                        <button type="button" class="upload-btn" @click="$refs.fileInput.click()"><ui-icon name="image"></ui-icon><span>选择图片</span></button>
-                        <input ref="fileInput" type="file" accept="image/*" @change="handleImageUpload" hidden>
-                        <input ref="captureInput" type="file" accept="image/*" capture="environment" @change="handleImageUpload" hidden>
+                        <button type="button" class="upload-btn" @click="$refs.fileInput.click()" :disabled="form.title_images.length >= 3"><ui-icon name="image"></ui-icon><span>选择图片（{{ form.title_images.length }}/3）</span></button>
+                        <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp,image/bmp,image/gif" @change="handleImageUpload($event, 'title_images')" hidden>
+                        <input ref="captureInput" type="file" accept="image/jpeg,image/png,image/webp,image/bmp,image/gif" capture="environment" @change="handleImageUpload($event, 'title_images')" hidden>
                     </div>
                     <div v-if="form.ocrLoading" class="ocr-status">OCR 识别中，请稍候…<button type="button" class="btn" @click="cancelOcr">取消识别并保留原图</button></div>
-                    <p class="add-hint">识别结果会自动填入下方题干，可再手动修改。</p>
-                    <button v-if="form.title_image" type="button" class="image-preview-trigger" @click="openImagePreview(form.title_image)" aria-label="放大查看录入图片">
-                        <img :src="form.title_image" class="preview-img" alt="待录入的题目图片"><span>点击放大查看</span>
-                    </button>
+                    <p v-if="form.ocrTextReceived" class="add-hint">请核对下方识别文字，尤其是公式和符号。</p>
                 </div>
 
                 <!-- 文件上传 -->
                 <div v-else-if="inputMode==='file'" class="form-row">
                     <label>导入试卷</label>
                     <div class="upload-actions">
-                        <button type="button" class="upload-btn" @click="$refs.importFileInput.click()"><ui-icon name="file-up"></ui-icon><span>选择 PDF / Word 试卷</span></button>
-                        <input ref="importFileInput" type="file" accept=".pdf,.docx" @change="handleImportFile" hidden>
+                        <button type="button" class="upload-btn" @click="$refs.importFileInput.click()" :disabled="importLoading"><ui-icon name="file-up"></ui-icon><span>选择 PDF / Word 试卷</span></button>
+                        <input ref="importFileInput" type="file" accept=".pdf,.docx,.doc" @change="handleImportFile" hidden>
                     </div>
-                    <div v-if="importLoading" class="ocr-status">正在解析试卷，扫描版可能需要较长时间...</div>
+                    <div v-if="importLoading" class="ocr-status">正在解析试卷：扫描版 PDF 将逐页 OCR，页数较多时可能需要数分钟，请保持页面打开并耐心等待…</div>
                     <p v-if="importMessage" class="add-hint">{{ importMessage }}</p>
-                    <p class="add-hint">解析完成后会弹出预览，确认无误再保存。</p>
                 </div>
 
                 <div class="form-row">
@@ -299,8 +278,37 @@
                     <div v-if="form.title_text" class="latex-preview" v-html="latexHtml(form.title_text)"></div>
                 </div>
                 <div class="form-row">
+                    <label>题目配图（最多 3 张）</label>
+                    <div v-if="form.title_images.length" class="image-grid">
+                        <div class="image-thumb" v-for="(url, idx) in form.title_images" :key="url">
+                            <button type="button" class="image-preview-trigger" @click="openImagePreview(url)" :aria-label="'放大查看题目图片 ' + (idx + 1)">
+                                <img :src="url" class="preview-img" loading="lazy" alt="题目图片"><span>点击放大查看</span>
+                            </button>
+                            <button type="button" class="btn-sm btn-danger" @click="removeFormImage('title_images', idx)">移除</button>
+                        </div>
+                    </div>
+                    <div class="upload-actions">
+                        <button type="button" class="upload-btn" @click="pickImage('title_images')" :disabled="form.title_images.length >= 3"><ui-icon name="image"></ui-icon><span>添加题目图片（{{ form.title_images.length }}/3）</span></button>
+                    </div>
+                    <p class="add-hint">支持 jpg、png、webp、bmp、gif；过低分辨率会被拒绝，过大的图片会自动压缩。</p>
+                </div>
+                <div class="form-row">
                     <label>正确答案</label>
                     <textarea v-model="form.correct_answer" class="auto-grow" rows="1"></textarea>
+                </div>
+                <div class="form-row">
+                    <label>答案图片（最多 3 张）</label>
+                    <div v-if="form.answer_images.length" class="image-grid">
+                        <div class="image-thumb" v-for="(url, idx) in form.answer_images" :key="url">
+                            <button type="button" class="image-preview-trigger" @click="openImagePreview(url)" :aria-label="'放大查看答案图片 ' + (idx + 1)">
+                                <img :src="url" class="preview-img" loading="lazy" alt="答案图片"><span>点击放大查看</span>
+                            </button>
+                            <button type="button" class="btn-sm btn-danger" @click="removeFormImage('answer_images', idx)">移除</button>
+                        </div>
+                    </div>
+                    <div class="upload-actions">
+                        <button type="button" class="upload-btn" @click="pickImage('answer_images')" :disabled="form.answer_images.length >= 3"><ui-icon name="image"></ui-icon><span>添加答案图片（{{ form.answer_images.length }}/3）</span></button>
+                    </div>
                 </div>
                 <div class="form-row">
                     <label>学生答案</label>
@@ -309,6 +317,20 @@
                 <div class="form-row">
                     <label>解析</label>
                     <textarea v-model="form.analysis" class="auto-grow" rows="2"></textarea>
+                </div>
+                <div class="form-row">
+                    <label>解析图片（最多 3 张）</label>
+                    <div v-if="form.analysis_images.length" class="image-grid">
+                        <div class="image-thumb" v-for="(url, idx) in form.analysis_images" :key="url">
+                            <button type="button" class="image-preview-trigger" @click="openImagePreview(url)" :aria-label="'放大查看解析图片 ' + (idx + 1)">
+                                <img :src="url" class="preview-img" loading="lazy" alt="解析图片"><span>点击放大查看</span>
+                            </button>
+                            <button type="button" class="btn-sm btn-danger" @click="removeFormImage('analysis_images', idx)">移除</button>
+                        </div>
+                    </div>
+                    <div class="upload-actions">
+                        <button type="button" class="upload-btn" @click="pickImage('analysis_images')" :disabled="form.analysis_images.length >= 3"><ui-icon name="image"></ui-icon><span>添加解析图片（{{ form.analysis_images.length }}/3）</span></button>
+                    </div>
                 </div>
                 <div class="form-row">
                     <label>错误原因</label>
@@ -354,7 +376,7 @@
 
         <!-- 错题库 -->
         <section v-if="currentNav==='library'" class="section workspace-page library-workspace">
-            <div class="workspace-heading"><div><h2>整理你的错题</h2><p>按学科、知识点和掌握状态查找；删除后的题目可在回收站恢复。</p></div><button class="btn-primary" @click="goTo('input')">录入新错题</button></div>
+            <div class="workspace-heading"><div><h2>整理你的错题</h2><p>总错题 {{ dashboardStats.total }} 道 · 未掌握 {{ unmasteredCount }} 道</p></div><button class="btn-primary" @click="goTo('input')">录入新错题</button></div>
             <div class="lib-tabs">
                 <button type="button" :aria-pressed="!trashMode" :class="{active: !trashMode}" @click="closeTrash">错题列表</button>
                 <button type="button" :aria-pressed="trashMode" :class="{active: trashMode}" @click="openTrash">回收站</button>
@@ -418,7 +440,7 @@
                     <div class="q-item" v-for="q in libraryItems" :key="q.id">
                         <div class="q-check-title">
                             <input v-if="libraryBatchMode" type="checkbox" :aria-label="'选择错题：' + (q.title_text || '图片题')" :checked="selectedQuestionIds.includes(q.id)" @change="toggleQuestionSelect(q.id)">
-                            <button type="button" class="q-title question-title-button" @click="openQuestion(q)">{{ q.title_text || '图片题（点击查看）' }}</button>
+                        <button type="button" class="q-title question-title-button" @click="openQuestion(q)"><question-preview :text-html="latexHtml((q.title_text || '').trim())" :image-url="q.title_image" :image-urls="q.title_images"></question-preview></button>
                         </div>
                         <div class="q-meta">
                             <span class="tag">{{ q.subject_name || '未分类' }}</span>
@@ -463,22 +485,52 @@
             </template>
         </section>
 
-        <!-- 薄弱分析 -->
-        <section v-if="currentNav==='weak'" class="section workspace-page weak-workspace">
-            <div class="workspace-heading"><div><h2>找到需要多练的地方</h2><p>结合错题与复习记录安排优先级。薄弱指数包含历史错误和时间因素，不等同于考试成绩。</p></div></div>
+        <section v-if="currentNav==='analysis'" class="section workspace-page analysis-workspace">
             <div class="filters">
-                <label for="weak-subject">分析学科</label><select id="weak-subject" v-model.number="weakFilter.subject_id" @change="loadWeak">
+                <label for="analysis-subject">分析学科</label>
+                <select id="analysis-subject" v-model.number="analysisFilter.subject_id" @change="loadReport">
                     <option v-for="s in subjects" :key="s.id" :value="s.id">{{ s.name }}</option>
                 </select>
-                <span class="filter-label" v-if="currentWeakSubjectName">当前学科：{{ currentWeakSubjectName }}</span>
+                <button class="btn" @click="openDirectory(analysisFilter.subject_id)">{{ subjects.length ? '管理本科目知识点' : '前往学科与知识点' }}</button>
+                <details v-if="reportData && reportData.subject_id === analysisFilter.subject_id" class="analysis-export">
+                    <summary>导出分析报告</summary><p>导出「{{ analysisSubjectName }}」的学习概览和薄弱分析，排行最多 10 项。</p>
+                    <a v-for="format in ['word','pdf']" class="btn" :href="'/api/reports/export/' + format + '?subject_id=' + reportData.subject_id">{{ format === 'word' ? '导出 Word' : '导出 PDF' }}</a>
+                </details>
             </div>
+            <div class="lib-tabs">
+                <button v-for="t in ['overview','weak']" :key="t" :class="{active: analysisTab === t}" :aria-pressed="analysisTab === t" @click="analysisTab=t">{{ t === 'overview' ? '学习概览' : '薄弱分析' }}</button>
+            </div>
+            <p v-if="!subjects.length" class="empty-tip">先在「学科与知识点」新建学科，再录入错题。</p>
+            <p v-else-if="analysisError" role="alert">{{ analysisError }} <button class="btn" @click="loadReport">重试</button></p>
+            <p v-else-if="!reportData || reportData.subject_id !== analysisFilter.subject_id" role="status">正在加载所选学科的分析…</p>
+            <template v-else>
+                <p v-if="!reportData.totals.questions" class="empty-tip">这个学科还没有错题记录。</p>
+                <template v-if="analysisTab === 'overview'">
+                <div class="report-cards">
+                    <div class="report-card"><span>错题总数</span><strong>{{ reportData.totals.questions }}</strong></div>
+                    <div class="report-card"><span>知识点数</span><strong>{{ reportData.totals.knowledge_points }}</strong></div>
+                    <div class="report-card"><span>近30天新增</span><strong>{{ reportData.totals.added_30d }}</strong></div>
+                    <div class="report-card"><span>近30天仍错</span><strong>{{ reportData.totals.wrong_reviews_30d }}</strong></div>
+                    <div class="report-card"><span>复习记录正确率</span><strong>{{ reportData.totals.reviews.accuracy }}%</strong></div>
+                    <div class="report-card"><span>待复习计划</span><strong>{{ reportData.totals.review_plans.total }}</strong></div>
+                </div>
+                <p class="form-hint">该比例按已保存的复习记录计算，包含复习计划完成结果；单题历史和连续复习汇总显示的是你的自评，系统不会自动判题。</p>
+                <div class="report-charts">
+                    <div>
+                        <h3>错题状态分布</h3>
+                        <div ref="reportStatusChart" class="chart-box"></div>
+                    </div>
+                </div>
+                </template>
+                <template v-else>
+                    <p class="form-hint">掌握情况综合历史错误、时间衰减和近 7 天错误，用于安排复习顺序。</p>
             <div class="weak-table">
                 <table>
                     <thead>
-                        <tr><th>知识点</th><th>学科</th><th>错题数</th><th>未掌握</th><th>累计错误</th><th>近7天</th><th>薄弱指数</th></tr>
+                        <tr><th>知识点</th><th>学科</th><th>错题数</th><th>未掌握</th><th>累计错误</th><th>近7天</th><th>掌握情况</th></tr>
                     </thead>
                     <tbody>
-                        <tr v-if="!visibleWeakPoints.length"><td colspan="7" class="empty-tip">暂无有错题记录的知识点，可展开查看其余知识点。</td></tr>
+                        <tr v-if="!visibleWeakPoints.length"><td colspan="7" class="empty-tip">当前学科暂无关联错题的知识点。</td></tr>
                         <tr v-for="w in visibleWeakPoints" :key="w.id">
                             <td>{{ w.name }}</td>
                             <td>{{ w.subject_name }}</td>
@@ -486,12 +538,12 @@
                             <td>{{ w.unmastered_count }}</td>
                             <td>{{ w.error_count }}</td>
                             <td>{{ w.recent_errors }}</td>
-                            <td><span class="badge" :style="{background: heatColor(w.weak_index)}">{{ w.weak_index }}</span></td>
+                            <td><span class="weak-badge" :class="'lv-' + weakLevel(w.weak_index)">{{ weakLabel(w.weak_index) }}</span></td>
                         </tr>
                     </tbody>
                 </table>
             </div>
-            <div class="weak-summary-toggle"><span>默认显示有错题记录的前 5 个知识点。</span><button type="button" class="btn" :aria-expanded="weakShowAll" @click="weakShowAll = !weakShowAll">{{ weakShowAll ? '收起明细' : '展开本次分析明细（' + weakPoints.length + '）' }}</button></div>
+            <div v-if="weakPoints.length" class="weak-summary-toggle"><span>按薄弱程度排序，默认前 5 项，明细与报告最多 10 项。</span><button v-if="weakPoints.length > 5" type="button" class="btn" :aria-expanded="weakShowAll" @click="weakShowAll = !weakShowAll">{{ weakShowAll ? '收起明细' : '展开本次分析明细（' + weakPoints.length + '）' }}</button></div>
             <h3 class="section-gap">近 30 天错误趋势</h3>
             <div ref="trendChartEl" class="chart-box"></div>
             <h3 class="section-gap">复习优先级建议</h3>
@@ -501,38 +553,14 @@
                     <span class="priority-badge" :class="'p-' + p.priority">{{ p.priority }}优先</span>
                     <div class="priority-main">
                         <strong>{{ p.name }}</strong>
-                        <span>{{ p.suggestion }}</span>
+                        <span>{{ p.suggestion }}</span><div class="action-row"><button class="mini-btn" @click="openAiMaterial(p, 'concept')">概念回顾</button><button class="mini-btn" @click="openTypicalExamples(p)">例题与练习</button></div>
                     </div>
-                    <span class="priority-score">薄弱指数 {{ p.weak_index }}</span>
+                    <span class="weak-badge" :class="'lv-' + weakLevel(p.weak_index)">{{ weakLabel(p.weak_index) }}</span>
                 </div>
             </div>
-            <h3 class="section-gap">搭建 {{ currentWeakSubjectName || '当前学科' }} 知识树</h3>
-            <div class="weak-kp-entry">
-                <button type="button" class="btn-primary" @click="openWeakKpModal" :disabled="!weakFilter.subject_id">
-                    <ui-icon name="plus"></ui-icon><span>添加知识点</span>
-                </button>
-            </div>
-            <div v-if="!kpTree.length" class="empty-tip">
-                当前学科还没有知识点，点「添加知识点」先建出一级知识点。
-            </div>
-            <div class="kp-tree" v-else>
-                <div v-for="n in visibleWeakTree" :key="n.id" class="tree-branch" :class="{'tree-root': n.level===0}">
-                    <div class="tree-node-row" :style="{marginLeft: Math.min(n.level, 4)*16+'px'}">
-                        <button v-if="kpTree.some(child => child.parent_id === n.id)" type="button" class="weak-expand" :aria-expanded="weakExpandedIds.includes(n.id)" :aria-label="(weakExpandedIds.includes(n.id) ? '收起' : '展开') + n.name" @click="toggleWeakBranch(n.id)">{{ weakExpandedIds.includes(n.id) ? '−' : '+' }}</button>
-                        <span v-else class="weak-leaf" aria-hidden="true">·</span>
-                        <span class="tree-node-name">{{ n.name }}</span>
-                        <span class="badge" v-if="n.question_count">错题 {{ n.question_count }}</span>
-                        <button type="button" class="mini-btn weak-actions-toggle" :aria-expanded="weakActionId === n.id" @click="toggleWeakActions(n.id)">{{ weakActionId === n.id ? '收起操作' : '操作' }}</button>
-                        <div v-if="weakActionId === n.id" class="weak-node-actions">
-                            <div class="weak-study-actions">
-                                <button type="button" class="weak-study-entry" @click="openAiMaterial(n, 'concept')"><strong>概念回顾</strong><span>看定义、公式与关键提醒</span></button>
-                                <button type="button" class="weak-study-entry" @click="openTypicalExamples(n)"><strong>例题与练习</strong><span>回看错题，练典型题或变式题</span></button>
-                            </div>
-                            <details class="weak-manage-actions"><summary>管理知识点</summary><div><button type="button" class="mini-btn" @click="startChildKp(n)">添加子知识点</button><button type="button" class="mini-btn mini-danger" @click="deleteWeakKp(n)">删除知识点</button></div></details>
-                        </div>
-                    </div>
-                </div>
-            </div>
+
+                </template>
+            </template>
         </section>
 
         <!-- 知识图谱 -->
@@ -548,7 +576,7 @@
             </div>
             <div v-if="graphLoading" class="graph-status" role="status">正在加载知识图谱…</div>
             <div v-else-if="graphError" class="graph-status" role="alert">{{ graphError }} <button class="btn" @click="loadGraph">重新加载</button></div>
-            <div v-else-if="!graphNodes.length" class="graph-status"><h3>{{ subjects.length ? '这个学科还没有知识点' : '先建立你的第一个学科' }}</h3><p>在学科设置中添加知识点和子级，即可在这里查看知识结构。</p><button class="btn-primary" @click="goTo('settings')">前往学科设置</button></div>
+            <div v-else-if="!graphNodes.length" class="graph-status"><h3>{{ subjects.length ? '这个学科还没有知识点' : '先建立你的第一个学科' }}</h3><p>在「学科与知识点」中整理目录，即可在这里查看知识结构。</p><button class="btn-primary" @click="openDirectory(graphFilter.subject_id)">前往学科与知识点</button></div>
             <div v-if="graphSearch.trim()" class="graph-search-results">
                 <p role="status">找到 {{ graphSearchResults.length }} 个知识点</p>
                 <button type="button" v-for="node in graphSearchResults" :key="node.id" @click="openGraphNode(node)"><strong>{{ node.name }}</strong><span>所属：{{ graphParentName(node) }} · 关联错题 {{ node.question_count || 0 }} 道</span></button>
@@ -603,40 +631,6 @@
             </div>
         </section>
 
-        <!-- 统计报表 -->
-        <section v-if="currentNav==='report'" class="section workspace-page report-workspace">
-            <div class="workspace-heading"><div><h2>回顾这一段学习</h2><p>查看错题分布、复习记录和薄弱点；导出报表用于阶段复盘。</p></div></div>
-            <div class="filters">
-                <label for="report-subject">报表学科</label><select id="report-subject" v-model.number="reportFilter.subject_id" @change="loadReport">
-                    <option v-for="s in subjects" :key="s.id" :value="s.id">{{ s.name }}</option>
-                </select>
-                <a class="btn" :href="reportFilter.subject_id ? ('/api/reports/export/word?subject_id=' + reportFilter.subject_id) : '/api/reports/export/word'">导出 Word</a>
-                <a class="btn" :href="reportFilter.subject_id ? ('/api/reports/export/pdf?subject_id=' + reportFilter.subject_id) : '/api/reports/export/pdf'">导出 PDF</a>
-            </div>
-            <template v-if="reportData">
-                <div class="report-cards">
-                    <div class="report-card"><span>错题总数</span><strong>{{ reportData.totals.questions }}</strong></div>
-                    <div class="report-card"><span>知识点数</span><strong>{{ reportData.totals.knowledge_points }}</strong></div>
-                    <div class="report-card"><span>近30天新增</span><strong>{{ reportData.totals.added_30d }}</strong></div>
-                    <div class="report-card"><span>近30天仍错</span><strong>{{ reportData.totals.wrong_reviews_30d }}</strong></div>
-                    <div class="report-card"><span>复习记录正确率</span><strong>{{ reportData.totals.reviews.accuracy }}%</strong></div>
-                    <div class="report-card"><span>待复习计划</span><strong>{{ reportData.totals.review_plans.total }}</strong></div>
-                </div>
-                <p class="form-hint">该比例按已保存的复习记录计算，包含复习计划完成结果；单题历史和连续复习汇总显示的是你的自评，系统不会自动判题。</p>
-                <div class="report-charts">
-                    <div>
-                        <h3>错题状态分布</h3>
-                        <div ref="reportStatusChart" class="chart-box"></div>
-                    </div>
-                    <div>
-                        <h3>薄弱知识点排行</h3>
-                        <div ref="reportWeakChart" class="chart-box"></div>
-                    </div>
-                </div>
-            </template>
-            <p v-else class="empty-tip">正在生成报表...</p>
-        </section>
-
         <!-- 复习模式 -->
         <section v-if="currentNav==='review'" class="section workspace-page review-workspace">
             <div v-if="reviewView==='home'" class="workspace-heading"><div><h2>用一次复习确认掌握</h2><p>选择推荐知识点或复习计划，独立作答后对照答案，再保存本次自评。</p></div></div>
@@ -654,7 +648,7 @@
                     <div class="review-rec-list" v-if="reviewRecommendations.length">
                         <div v-for="kp in reviewRecommendations" :key="kp.id" class="review-rec-card">
                             <div class="review-rec-name">{{ kp.name }}</div>
-                            <div class="review-rec-meta">错题 {{ kp.question_count }} · 未掌握 {{ kp.unmastered_count }} · 薄弱指数 {{ kp.weak_index }}</div>
+                            <div class="review-rec-meta">错题 {{ kp.question_count }} · 未掌握 {{ kp.unmastered_count }} · {{ weakLabel(kp.weak_index) }}</div>
                             <button type="button" class="btn-primary btn-mini" @click="selectReviewKp(kp)">开始复习</button>
                         </div>
                     </div>
@@ -717,7 +711,7 @@
                 <p v-if="!reviewQuestions.length" class="empty-tip">这个知识点下还没有错题。</p>
                 <div class="review-question-scroll" v-else>
                     <button type="button" v-for="q in reviewQuestions" :key="q.id" class="review-question-item" @click="openReviewQuestion(q)">
-                        <span class="review-question-title">{{ q.title_text }}</span>
+                        <question-preview :text-html="latexHtml((q.title_text || '').trim())" :image-url="q.title_image" :image-urls="q.title_images"></question-preview>
                         <span class="tag" :class="'status-' + q.status">{{ statusText(q.status) }}</span>
                     </button>
                 </div>
@@ -726,58 +720,81 @@
             <template v-else-if="reviewView==='detail' && reviewSelectedQuestion">
                 <div class="review-subhead">
                     <button v-if="reviewSession.active" type="button" class="btn" @click="endReviewSession" :disabled="reviewSaving">结束本轮</button>
+                    <button v-else-if="reviewSelectedQuestion.verification_id" type="button" class="btn" @click="returnVerification(reviewSelectedQuestion.original)">返回原错题</button>
                     <button v-else type="button" class="btn" @click="backToReviewQuestions">{{ reviewSelectedKp ? '← 返回错题列表' : '← 返回复习计划' }}</button>
-                    <h3>错题复习</h3>
+                    <h3>{{reviewSelectedQuestion.verification_id ? '错因验证' : '错题复习'}}</h3>
+                    <section v-if="reviewSelectedQuestion.verification_id"><strong>{{reviewSelectedQuestion.label}}</strong>
+                        <strong class="tag" v-if="reviewSelectedQuestion.older">{{reviewSelectedQuestion.exam_year}} 年试题 · 已放宽年份</strong>
+                        <p>{{reviewSelectedQuestion.reason}}</p><p v-if="reviewSelectedQuestion.source">{{reviewSelectedQuestion.source}} <a :href="reviewSelectedQuestion.url" target="_blank" rel="noopener">查看原卷</a></p>
+                    </section>
                 </div>
                 <div v-if="reviewSession.active" class="review-session-progress" role="status">
                     <p>本轮第 {{ reviewSession.index + 1 }} / {{ reviewSession.queue.length }} 题 · 已保存 {{ reviewSession.results.length }} 题</p>
                     <progress :value="reviewSession.results.length" :max="reviewSession.queue.length" aria-label="本轮已保存的复习进度"></progress>
-                    <button v-if="reviewRecorded" type="button" class="btn-primary" @click="nextSessionQuestion" :disabled="reviewSaving">{{ reviewSession.index + 1 === reviewSession.queue.length ? '查看本轮结果' : '下一题' }}</button>
-                    <p v-else class="form-hint">先作答、对照答案并保存自评，再继续下一题。</p>
+                </div>
+                <div v-if="reviewShortcutHintVisible" class="review-shortcut-hint" role="status">
+                    <span><strong>快捷键提示：</strong>按 <kbd>V</kbd> 对照答案；连续复习中按 <kbd>N</kbd> 进入下一题。输入框、按钮或弹窗内不触发。</span>
+                    <button type="button" class="btn-sm" @click="dismissReviewShortcutHint">知道了</button>
                 </div>
                 <div class="review-detail">
                     <div class="review-detail-block">
                         <label>题目</label>
-                        <div class="review-detail-text" v-html="latexHtml(reviewSelectedQuestion.title_text)"></div>
-                        <button v-if="reviewSelectedQuestion.title_image" type="button" class="image-preview-trigger" @click="openImagePreview(reviewSelectedQuestion.title_image)" aria-label="放大查看复习图片">
-                            <img :src="reviewSelectedQuestion.title_image" class="preview-img" alt="本次复习的题目图片"><span>点击放大查看</span>
-                        </button>
+                        <div class="review-detail-text" v-html="latexHtml(reviewSelectedQuestion.title_text || '图片题')"></div>
+                        <div v-if="reviewSelectedQuestion.options && reviewSelectedQuestion.options.length" class="question-options">
+                            <p v-for="(opt, oi) in reviewSelectedQuestion.options" :key="oi">{{ opt }}</p>
+                        </div>
+                        <div v-if="questionImages(reviewSelectedQuestion, 'title_images').length" class="image-grid">
+                            <button type="button" class="image-preview-trigger" v-for="(url, ii) in questionImages(reviewSelectedQuestion, 'title_images')" :key="url" @click="openImagePreview(url)" :aria-label="'放大查看复习题目图片 ' + (ii + 1)">
+                                <img :src="url" class="preview-img" loading="lazy" alt="本次复习的题目图片">
+                            </button>
+                        </div>
                     </div>
-                    <div class="review-detail-block">
+                    <div v-if="!reviewShowAnswer" class="review-detail-block">
                         <label for="review-attempt">本次答案或解题思路</label>
-                        <p class="form-hint">快捷键：V 对照答案，N 连续复习下一题。输入框、按钮或弹窗内不触发；下一题需先保存自评。</p>
-                        <textarea id="review-attempt" v-model="reviewAttemptText" rows="4" :readonly="reviewShowAnswer"
-                            placeholder="先独立作答，再对照答案判断掌握情况"></textarea>
-                        <p class="form-hint">记录的是你的自评结果，系统不会自动判卷。查看答案后，本次作答锁定。</p>
+                        <textarea id="review-attempt" v-model="reviewAttemptText" rows="4"></textarea>
+                        <p class="form-hint">查看答案后，本次作答将锁定。</p>
+                        <div class="review-detail-actions">
+                            <button type="button" class="btn-primary" @click="revealReviewAnswer()">对照答案</button>
+                            <button type="button" class="btn" @click="revealReviewAnswer(true)">暂时不会，查看答案</button>
+                        </div>
                     </div>
-                    <div class="review-detail-block" v-if="reviewShowAnswer">
-                        <label>最初的错误答案</label>
-                        <div class="review-detail-text" v-html="latexHtml(reviewSelectedQuestion.user_answer || '未填写')"></div>
-                    </div>
-                    <div class="review-detail-block" v-if="reviewShowAnswer">
-                        <label>正确答案</label>
-                        <div class="review-detail-text" v-html="latexHtml(reviewSelectedQuestion.correct_answer || '未填写')"></div>
-                    </div>
-                    <div class="review-detail-block" v-if="reviewShowAnswer">
-                        <label>解析</label>
-                        <div class="review-detail-text" v-html="latexHtml(reviewSelectedQuestion.analysis || '暂无解析')"></div>
-                    </div>
-                    <div class="review-detail-actions">
-                        <button v-if="!reviewShowAnswer" type="button" class="btn-primary" @click="revealReviewAnswer()">对照答案</button>
-                        <button v-if="!reviewShowAnswer" type="button" class="btn" @click="revealReviewAnswer(true)">暂时不会，查看答案</button>
-                        <button type="button" class="btn-primary" @click="markReview(reviewSelectedQuestion, 1)" :disabled="!reviewShowAnswer || reviewSaving || reviewRecorded">本次答对</button>
-                        <button type="button" class="btn" @click="markReview(reviewSelectedQuestion, 0)" :disabled="!reviewShowAnswer || reviewSaving || reviewRecorded">仍需加强</button>
-                        <button v-if="reviewRecorded && !reviewSession.active" type="button" class="btn" @click="retryReviewQuestion">再练一次</button>
-                        <button type="button" class="btn" @click="explainReviewQuestion" :disabled="reviewAiLoading || !reviewShowAnswer">{{ reviewAiLoading ? 'AI 解答中...' : 'AI 解答' }}</button>
-                        <button v-if="reviewAiLoading" type="button" class="btn" @click="cancelGraphAiGeneration">停止解答</button>
-                        <button type="button" class="btn" @click="openTrace(reviewSelectedQuestion)" :disabled="!reviewShowAnswer">知识溯源</button>
-                        <button type="button" class="btn" @click="openMindMap(reviewSelectedQuestion)" :disabled="!reviewShowAnswer">知识导图</button>
-                        <button type="button" class="btn" @click="openPlanModal(reviewSelectedQuestion)">加入复习计划</button>
-                    </div>
-                    <p v-if="!reviewShowAnswer" class="form-hint">先点击「对照答案」，再选择「本次答对」或「仍需加强」保存本次结果。</p>
-                    <p v-if="reviewRecorded" role="status">本次作答与自评结果已保存。</p>
+                    <template v-else>
+                        <div class="review-detail-block"><strong>本次作答</strong><div class="review-detail-text" v-html="latexHtml(reviewAttemptText || '本次未填写作答')"></div></div>
+                        <div class="review-detail-block"><strong>参考答案</strong><div class="review-detail-text" v-html="latexHtml(reviewSelectedQuestion.correct_answer || '尚未录入参考答案')"></div>
+                            <div v-if="questionImages(reviewSelectedQuestion, 'answer_images').length" class="image-grid">
+                                <button type="button" class="image-preview-trigger" v-for="(url, ii) in questionImages(reviewSelectedQuestion, 'answer_images')" :key="url" @click="openImagePreview(url)" :aria-label="'放大查看答案图片 ' + (ii + 1)">
+                                    <img :src="url" class="preview-img" loading="lazy" alt="答案图片">
+                                </button>
+                            </div>
+                        </div>
+                        <div v-if="!reviewRecorded" class="review-detail-actions">
+                            <button type="button" class="btn-primary" @click="markReview(reviewSelectedQuestion, 1)" :disabled="reviewSaving">本次答对</button>
+                            <button type="button" class="btn" @click="markReview(reviewSelectedQuestion, 0)" :disabled="reviewSaving">仍需加强</button>
+                        </div>
+                        <div v-else>
+                            <p role="status">本次作答与自评结果已保存。</p>
+                            <button v-if="reviewSession.active" type="button" class="btn-primary" @click="nextSessionQuestion" :disabled="reviewSaving || planOpening">{{ reviewSession.index + 1 === reviewSession.queue.length ? '查看本轮结果' : '下一题' }}</button>
+                            <button v-else-if="reviewSelectedQuestion.verification_id" class="btn-primary" @click="returnVerification(reviewSelectedQuestion.original)">返回原错题查看验证记录</button>
+                            <button v-else type="button" class="btn-primary" :disabled="reviewSaving" @click="retryReviewQuestion">再练一次</button>
+                        </div>
+                        <div v-if="reviewSelectedQuestion.analysis || questionImages(reviewSelectedQuestion, 'analysis_images').length" class="review-detail-block"><strong>解析</strong>
+                            <div v-if="reviewSelectedQuestion.analysis" class="review-detail-text" v-html="latexHtml(reviewSelectedQuestion.analysis)"></div>
+                            <div v-if="questionImages(reviewSelectedQuestion, 'analysis_images').length" class="image-grid">
+                                <button type="button" class="image-preview-trigger" v-for="(url, ii) in questionImages(reviewSelectedQuestion, 'analysis_images')" :key="url" @click="openImagePreview(url)" :aria-label="'放大查看解析图片 ' + (ii + 1)">
+                                    <img :src="url" class="preview-img" loading="lazy" alt="解析图片">
+                                </button>
+                            </div>
+                        </div>
+                        <div v-if="!reviewSelectedQuestion.verification_id" class="review-detail-actions">
+                            <button type="button" class="btn" @click="openTrace(reviewSelectedQuestion)">知识溯源</button>
+                            <button type="button" class="btn" @click="explainReviewQuestion" :disabled="reviewAiLoading">{{ reviewAiLoading ? 'AI 解答中...' : 'AI 解答' }}</button>
+                            <button v-if="reviewAiLoading" type="button" class="btn" @click="cancelGraphAiGeneration">停止解答</button>
+                            <button type="button" class="btn" @click="openMindMap(reviewSelectedQuestion)">知识导图</button>
+                            <button type="button" class="btn" @click="openPlanModal(reviewSelectedQuestion)">加入复习计划</button>
+                        </div>
+                    </template>
                     <p v-if="reviewHistoryError" role="alert">{{ reviewHistoryError }}</p>
-                    <div v-if="reviewHistory" class="review-progress">
+                    <div v-if="reviewShowAnswer && reviewHistory" class="review-progress">
                         <h4>这道题的复习效果（基于自评）</h4>
                         <p>共复习 {{ reviewHistory.total }} 次，最近连续答对 {{ reviewHistory.consecutive_correct }} 次。</p>
                         <p v-if="reviewHistory.comparison_window">
@@ -793,14 +810,14 @@
                                 <p class="review-attempt-text">本次作答：{{ record.attempt_text || '未记录作答内容' }}</p>
                                 <p v-if="record.note">备注：{{ record.note }}</p>
                                 <p v-for="(change, idx) in record.weak_changes" :key="idx">
-                                    {{ change.name }} · 薄弱指数 {{ change.before }} → {{ change.after }}
+                                    {{ change.name }} · {{ weakLabel(change.before) }} → {{ weakLabel(change.after) }}
                                 </p>
                             </article>
                         </details>
-                        <p class="form-hint">薄弱指数包含累计错误和时间因素，不一定在每次答对后立即下降。</p>
+                        <p class="form-hint">掌握情况评估包含累计错误和时间因素，不一定在每次答对后立即提升。</p>
                     </div>
                 </div>
-                <div v-if="reviewAiContent" class="review-ai-panel">
+                <div v-if="reviewShowAnswer && reviewAiContent" class="review-ai-panel">
                     <h3>AI 解答</h3>
                     <pre class="review-ai-content">{{ reviewAiContent }}</pre>
                 </div>
@@ -813,57 +830,67 @@
                     <p v-if="reviewSessionSummary.accuracy !== null">已完成题目的自评正确率：{{ reviewSessionSummary.accuracy }}%</p>
                     <p v-else class="form-hint">本轮尚未保存作答，不计算正确率。</p>
                     <ul>
-                        <li v-for="result in reviewSession.results" :key="result.id">{{ result.result === 1 ? '本次答对' : '仍需加强' }} · {{ result.title_text || '图片题' }}</li>
+                        <li v-for="result in reviewSession.results" :key="result.plan_id || result.id">{{ result.result === 1 ? '本次答对' : '仍需加强' }} · {{ result.title_text || '图片题' }}</li>
                     </ul>
                     <p class="form-hint">已完成的作答记录已保存到错题库；本轮进度只在当前页面保留。</p>
                     <div class="draft-actions">
-                        <button type="button" class="btn-primary" @click="startReviewSession">再来一轮</button>
-                        <button type="button" class="btn" @click="backToReviewQuestions">返回错题列表</button>
+                        <button v-if="reviewQuestions.length" type="button" class="btn-primary" @click="startReviewSession">再来一轮</button>
+                        <button type="button" class="btn" @click="backToReviewQuestions">{{ reviewSelectedKp ? '返回错题列表' : '返回复习计划' }}</button>
                     </div>
                 </div>
             </template>
         </section>
 
-        <!-- 学科设置 -->
-        <section v-if="currentNav==='settings'" class="section workspace-page settings-workspace">
-            <div class="workspace-heading"><div><h2>搭建你的学习目录</h2><p>先建立学科，再按课程章节整理知识点，方便后续录题、分析和复习。</p></div></div>
-
-            <!-- 学科管理：两个入口按钮，具体操作都在弹窗里完成 -->
-            <div class="settings-block">
-                <div class="settings-block-head">
-                    <div>
-                        <h3>学科管理</h3>
-                        <p class="block-desc">共 {{ subjects.length }} 个学科。新增需要二次确认；删除会连同该学科下全部子节点一起清除。</p>
+        <section v-if="currentNav==='settings'" class="section workspace-page directory-workspace">
+            <div class="settings-block directory-card">
+                <div class="directory-bar">
+                    <div class="directory-bar-main">
+                        <template v-if="subjects.length">
+                            <span class="directory-bar-label">当前学科</span>
+                            <div class="subject-switch">
+                                <button ref="subjectTrigger" type="button" class="btn subject-trigger" aria-label="切换学科" :aria-expanded="subjectPickerOpen" @click="openDirectoryPopup('subject', $event)"><span>{{ selectedDirSubjectName }}</span><ui-icon name="chevrons-up-down"></ui-icon></button>
+                                <div ref="subjectPopup" popover="auto" class="directory-popup subject-popup" @toggle="subjectPickerOpen=$event.newState==='open'">
+                                    <label for="subject-find">切换学科</label>
+                                    <input id="subject-find" v-model="subjectQuery" type="search" placeholder="按学科名称筛选">
+                                    <div class="subject-options">
+                                        <button v-for="subject in matchingSubjects" :key="subject.id" type="button" :aria-pressed="subject.id === kpForm.subject_id" @click="selectSubjectDir(subject)">{{ subject.name }}</button>
+                                        <p v-if="!matchingSubjects.length">没有匹配的学科</p>
+                                    </div>
+                                </div>
+                            </div>
+                            <span class="directory-count">{{ currentSubjectKpRows.length }} 个知识点</span>
+                        </template>
+                        <span v-else class="directory-bar-label">还没有学科</span>
                     </div>
-                    <div class="settings-block-actions">
-                        <button type="button" class="btn-primary" @click="openAddSubjectModal"><ui-icon name="plus"></ui-icon><span>新增学科</span></button>
-                        <button type="button" class="btn btn-danger" @click="openDeleteSubjectModal" :disabled="!subjects.length"><ui-icon name="trash"></ui-icon><span>删除学科</span></button>
-                    </div>
-                </div>
-                <div class="subject-chips">
-                    <div v-for="s in subjects" :key="s.id" class="subject-chip" :class="{active: kpForm.subject_id === s.id}">
-                        <button type="button" class="chip-main" @click="selectSubjectDir(s)">
-                            {{ s.name }}
-                            <span class="chip-count" v-if="subjectKpCount(s.id)">{{ subjectKpCount(s.id) }}</span>
-                        </button>
-                    </div>
-                </div>
-                <p v-if="!subjects.length" class="empty-tip">还没有学科，点「新增学科」开始。</p>
-            </div>
-
-            <!-- 知识点目录：改为弹窗操作 -->
-            <div class="settings-block section-gap">
-                <div class="settings-block-head">
-                    <div>
-                        <h3>知识点目录</h3>
-                        <p class="block-desc" v-if="selectedDirSubjectName">当前学科：{{ selectedDirSubjectName }}</p>
-                        <p class="block-desc" v-else>先在上面选择一个学科</p>
-                    </div>
-                    <div class="settings-block-actions">
-                        <button type="button" class="btn-primary" @click="openKpManager" :disabled="!subjects.length"><ui-icon name="folder-tree"></ui-icon><span>管理知识点</span></button>
+                    <div class="directory-bar-actions">
+                        <button type="button" class="btn directory-action-btn" @click="openAddSubjectModal"><ui-icon name="plus" :size="16"></ui-icon><span>{{ subjects.length ? '新建学科' : '新建第一个学科' }}</span></button>
+                        <button v-if="subjects.length" type="button" class="btn directory-action-btn directory-action-danger" @click="deleteCurrentSubject"><ui-icon name="trash-2" :size="16"></ui-icon><span>删除当前学科</span></button>
                     </div>
                 </div>
-                <p v-if="!kpRows.length && selectedDirSubjectName" class="empty-tip">该学科还没有知识点，点「管理知识点」开始搭建。</p>
+                <template v-if="kpForm.subject_id">
+                    <div class="panel-head directory-heading"><h3>{{ selectedDirSubjectName }} · 知识点目录</h3><button class="btn-primary" @click="beginDirAdd(null)">添加一级知识点</button></div>
+                    <label for="directory-find">搜索本科目的知识点</label>
+                    <input id="directory-find" v-model="kpSearch" type="search" placeholder="输入知识点名称">
+                    <div class="dir-tree" ref="dirTree">
+                        <template v-for="row in directoryDisplayRows" :key="row.key">
+                            <div v-if="row.node" class="dir-row" :data-node="row.node.id" :class="{flash: lastAddedKpId === row.node.id}" :style="{'--indent': Math.min(row.depth - 1, 5) * 15 + 'px'}">
+                                <button v-if="row.count" class="dir-toggle" :aria-label="(row.expanded ? '收起' : '展开') + row.name" :aria-expanded="row.expanded" @click="toggleDirRow(row)"><ui-icon :name="row.expanded ? 'chevron-down' : 'chevron-right'"></ui-icon></button>
+                                <button class="dir-label" @click="openGraphNode(row.node)">{{ row.name }}</button>
+                                <button class="dir-more" type="button" :aria-label="row.name + '的更多操作'" aria-haspopup="dialog" :aria-expanded="dirMenuOpen && dirMenuNode?.id === row.node.id" @click="openDirectoryPopup('node', $event, row.node)"><ui-icon name="ellipsis"></ui-icon></button>
+                            </div>
+                            <form v-if="dirAdding && (row.node?.id || null) === kpForm.parent_id" class="inline-node-form" @submit.prevent="addDirKp">
+                                <label for="dir-new-name">{{ kpForm.parent_id ? '添加到「' + settingsKpHint + '」下' : '在「' + selectedDirSubjectName + '」下添加一级知识点' }}</label>
+                                <input id="dir-new-name" v-model.trim="kpForm.name" placeholder="输入新知识点名称" required maxlength="100">
+                                <button class="btn-primary" :disabled="dirSaving">保存</button><button type="button" class="btn" @click="clearDirParent">取消</button>
+                            </form>
+                        </template>
+                        <p v-if="!currentSubjectKpRows.length && !dirAdding" class="empty-tip">{{ kpSearch ? '没有找到匹配的知识点。' : '当前学科还没有知识点。' }}</p>
+                    </div>
+                    <div ref="nodePopup" popover="auto" role="dialog" aria-label="知识点操作" class="directory-popup node-popup" @toggle="dirMenuOpen=$event.newState==='open'">
+                        <button @click="beginDirAdd(dirMenuNode)">添加子知识点</button>
+                        <button @click="removeDirectoryNode">删除知识点</button>
+                    </div>
+                </template>
             </div>
         </section>
     </main>
@@ -1053,18 +1080,50 @@
                     <textarea v-model="form.title_text" rows="4"></textarea>
                 </div>
                 <div class="form-row">
-                    <label>题干图片</label>
-                    <div class="upload-actions">
-                        <button type="button" class="upload-btn" @click="$refs.editFileInput.click()">选择图片</button>
-                        <input ref="editFileInput" type="file" accept="image/*" @change="handleImageUpload" hidden>
+                    <label>题干图片（最多 3 张）</label>
+                    <div v-if="form.title_images.length" class="image-grid">
+                        <div class="image-thumb" v-for="(url, idx) in form.title_images" :key="url">
+                            <button type="button" class="image-preview-trigger" @click="openImagePreview(url)" :aria-label="'放大查看编辑图片 ' + (idx + 1)">
+                                <img :src="url" class="preview-img" alt="正在编辑的题目图片"><span>点击放大查看</span>
+                            </button>
+                            <button type="button" class="btn-sm btn-danger" @click="removeFormImage('title_images', idx)">移除</button>
+                        </div>
                     </div>
-                    <button v-if="form.title_image" type="button" class="image-preview-trigger" @click="openImagePreview(form.title_image)" aria-label="放大查看编辑图片">
-                        <img :src="form.title_image" class="preview-img" alt="正在编辑的题目图片"><span>点击放大查看</span>
-                    </button>
+                    <div class="upload-actions">
+                        <button type="button" class="upload-btn" @click="pickImage('title_images')" :disabled="form.title_images.length >= 3">添加题目图片（{{ form.title_images.length }}/3）</button>
+                    </div>
                 </div>
                 <div class="form-row"><label>正确答案</label><textarea v-model="form.correct_answer" rows="2"></textarea></div>
+                <div class="form-row">
+                    <label>答案图片（最多 3 张）</label>
+                    <div v-if="form.answer_images.length" class="image-grid">
+                        <div class="image-thumb" v-for="(url, idx) in form.answer_images" :key="url">
+                            <button type="button" class="image-preview-trigger" @click="openImagePreview(url)" :aria-label="'放大查看答案图片 ' + (idx + 1)">
+                                <img :src="url" class="preview-img" alt="答案图片"><span>点击放大查看</span>
+                            </button>
+                            <button type="button" class="btn-sm btn-danger" @click="removeFormImage('answer_images', idx)">移除</button>
+                        </div>
+                    </div>
+                    <div class="upload-actions">
+                        <button type="button" class="upload-btn" @click="pickImage('answer_images')" :disabled="form.answer_images.length >= 3">添加答案图片（{{ form.answer_images.length }}/3）</button>
+                    </div>
+                </div>
                 <div class="form-row"><label>学生答案</label><textarea v-model="form.user_answer" rows="2"></textarea></div>
                 <div class="form-row"><label>解析</label><textarea v-model="form.analysis" rows="3"></textarea></div>
+                <div class="form-row">
+                    <label>解析图片（最多 3 张）</label>
+                    <div v-if="form.analysis_images.length" class="image-grid">
+                        <div class="image-thumb" v-for="(url, idx) in form.analysis_images" :key="url">
+                            <button type="button" class="image-preview-trigger" @click="openImagePreview(url)" :aria-label="'放大查看解析图片 ' + (idx + 1)">
+                                <img :src="url" class="preview-img" alt="解析图片"><span>点击放大查看</span>
+                            </button>
+                            <button type="button" class="btn-sm btn-danger" @click="removeFormImage('analysis_images', idx)">移除</button>
+                        </div>
+                    </div>
+                    <div class="upload-actions">
+                        <button type="button" class="upload-btn" @click="pickImage('analysis_images')" :disabled="form.analysis_images.length >= 3">添加解析图片（{{ form.analysis_images.length }}/3）</button>
+                    </div>
+                </div>
                 <div class="form-row"><label>错误原因</label><input type="text" v-model="form.mistake_reason"></div>
                 <div class="form-row">
                     <label>当前状态</label>
@@ -1094,19 +1153,115 @@
         </div>
     </div>
 
+    <div class="modal" v-if="verifySetup">
+        <form class="modal-body edit-modal verify-modal" @submit.prevent="findVerification('auto')">
+            <h3>针对错因练一道验证题</h3>
+            <p class="verify-intro">你只需要确认错因。学段、年级、考试目标、已学范围和原题难度都由 AI 根据这道错题自动判断，不需要手动填写。</p>
+            <ol class="verify-steps">
+                <li>确认要验证的错因</li>
+                <li>如有地区偏好，选填省份 / 地市；不填则全国通用</li>
+                <li>点击「确认错因并选一道题」，系统优先匹配已导入试卷，否则由 AI 自动判断并出题</li>
+            </ol>
+
+            <div class="verify-form-block">
+                <label class="verify-field-label" for="verify-cause">① 本次确认的错因</label>
+                <select id="verify-cause" class="verify-control" v-model="verifySetup.cause">
+                    <option v-for="(c, ci) in verifySetup.causes" :key="ci" :value="c">{{ c }}</option>
+                </select>
+                <div v-if="verifySetup.cause" class="verify-cause-preview"><strong>将验证：</strong>{{ verifySetup.cause }}</div>
+            </div>
+
+            <fieldset class="verify-fieldset">
+                <legend>② 地区偏好 · {{ verifySetup.original.subject_name }} <small>选填</small></legend>
+                <div class="verify-grid">
+                    <label class="verify-field">
+                        <span>省份 <small>选填</small></span>
+                        <input v-model.trim="verifySetup.profile.province" placeholder="例如：江苏省 / 北京市">
+                    </label>
+                    <label class="verify-field">
+                        <span>地市 <small>选填</small></span>
+                        <input v-model.trim="verifySetup.profile.city" placeholder="例如：南京市 / 海淀区">
+                    </label>
+                </div>
+                <p class="verify-tip">不填地区：面向全国通用命题。填写地区：优先匹配当地已导入试卷，AI 命题也会参考当地常见题型。省份、地市都不是必填项。</p>
+            </fieldset>
+
+            <div class="verify-actions">
+                <button type="submit" class="btn-primary" :disabled="verificationBusy">{{ verificationBusy ? 'AI 正在判断并出题…' : '确认错因并选一道题' }}</button>
+                <button type="button" class="btn" @click="returnVerification(verifySetup.original);verifySetup=null">返回原错题</button>
+            </div>
+
+            <div v-if="verifySetup.empty" class="verify-empty" role="status">
+                <p>{{ verifySetup.message }}</p>
+                <div class="verify-empty-actions">
+                    <button type="button" class="btn" :disabled="verificationBusy" @click="findVerification('auto')">重试自动选题</button>
+                    <button type="button" class="btn" :disabled="verificationBusy" @click="findVerification('ai')">让 AI 生成验证题</button>
+                </div>
+                <p class="verify-tip">AI 会根据这道错题的学段、难度和错因自动生成一道验证题，生成后进入作答页供你核对。</p>
+            </div>
+        </form>
+    </div>
     <!-- 导入试卷预览 -->
     <div class="modal" v-if="importPreview.length" @click.self="cancelImport">
-        <div class="modal-body edit-modal">
+        <div class="modal-body edit-modal import-preview-modal">
             <h3>导入预览（{{ importPreview.filter(q => q.checked).length }} / {{ importPreview.length }} 题）</h3>
             <p class="import-mode" v-if="importMessage">{{ importMessage }}</p>
+            <p class="form-hint">请核对每道题的文字、选项、答案解析与图片；可取消勾选误识别的内容。默认导入使用本地快速筛选；若公式碎片较多，可勾选后点「AI 整理选中题」，每次最多处理 10 题，可分批继续。</p>
+            <label><input type="checkbox" v-model="verificationImport">作为验证题源保存原卷（普通导入仍进入错题库）</label>
+            <fieldset v-if="verificationImport"><legend>试卷出处</legend>
+                <label v-for="(label,key) in {name:'试卷名称',year:'实际考试年份',regions:'适用地区（省/市，省统一卷填省名，多地用顿号分隔）',stage:'学段',grade:'年级',exam:'考试目标（例如中考、期末）'}">{{label}}<input v-model.trim="paperMeta[key]"></label>
+                <label>试卷性质<select v-model="paperMeta.kind"><option>校级试卷</option><option>模拟卷</option><option>正式考试真题</option></select></label>
+                <label><input type="checkbox" v-model="paperMeta.checked">我有权使用，已按原卷核实考试年份、当年适用地区、题号及解题步骤。</label>
+            </fieldset>
             <div class="import-list">
-                <label v-for="(item, idx) in importPreview" :key="idx" class="import-item">
-                    <input type="checkbox" v-model="item.checked">
-                    <textarea v-model="item.title_text" rows="3"></textarea>
-                </label>
+                <div v-for="(item, idx) in importPreview" :key="idx" class="import-item" :class="{ 'has-images': itemHasImages(item) }">
+                    <div class="import-item-main">
+                        <label class="import-check"><input type="checkbox" v-model="item.checked"> 第 {{ idx + 1 }} 题</label>
+                        <label class="import-field-label">题目</label>
+                        <textarea v-model="item.title_text" rows="3" aria-label="题干"></textarea>
+                        <div v-if="item.options && item.options.length" class="question-options import-options">
+                            <p v-for="(opt, oi) in item.options" :key="oi">{{ opt }}</p>
+                        </div>
+                        <div v-if="(item.correct_answer || '').trim() || (item.analysis || '').trim()" class="import-answer">
+                            <p v-if="(item.correct_answer || '').trim()" class="import-answer-line"><strong>答案：</strong><span>{{ item.correct_answer }}</span></p>
+                            <p v-if="(item.analysis || '').trim()" class="import-answer-line"><strong>解析：</strong><span>{{ item.analysis }}</span></p>
+                        </div>
+                        <fieldset v-if="verificationImport && item.checked"><legend>第 {{idx+1}} 项选题依据</legend>
+                            <label v-for="(label,key) in {locator:'原卷题号或页码',scope:'所需已学范围（章节）',cause:'能验证的具体错因',step:'实际解题步骤（写出关键运算或推理）',answer:'参考答案'}">{{label}}<input v-model.trim="item[key]"></label>
+                            <label>难度<select v-model="item.difficulty"><option>基础</option><option>中等</option><option>提高</option></select></label>
+                        </fieldset>
+                    </div>
+                    <aside v-if="itemHasImages(item)" class="import-item-images" aria-label="题目和答案图片">
+                        <div v-if="questionImages(item, 'title_images').length" class="import-image-group">
+                            <span class="import-image-label">题目图</span>
+                            <div class="import-image-row">
+                                <button type="button" class="image-preview-trigger" v-for="(url, ii) in questionImages(item, 'title_images')" :key="url" @click="openImagePreview(url)" :aria-label="'放大查看导入题目图片 ' + (ii + 1)">
+                                    <img :src="url" class="preview-img" loading="lazy" alt="导入题目图片"><span>点击放大</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div v-if="questionImages(item, 'answer_images').length" class="import-image-group">
+                            <span class="import-image-label">答案图</span>
+                            <div class="import-image-row">
+                                <button type="button" class="image-preview-trigger" v-for="(url, ii) in questionImages(item, 'answer_images')" :key="url" @click="openImagePreview(url)" :aria-label="'放大查看导入答案图片 ' + (ii + 1)">
+                                    <img :src="url" class="preview-img" loading="lazy" alt="导入答案图片"><span>点击放大</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div v-if="questionImages(item, 'analysis_images').length" class="import-image-group">
+                            <span class="import-image-label">解析图</span>
+                            <div class="import-image-row">
+                                <button type="button" class="image-preview-trigger" v-for="(url, ii) in questionImages(item, 'analysis_images')" :key="url" @click="openImagePreview(url)" :aria-label="'放大查看导入解析图片 ' + (ii + 1)">
+                                    <img :src="url" class="preview-img" loading="lazy" alt="导入解析图片"><span>点击放大</span>
+                                </button>
+                            </div>
+                        </div>
+                    </aside>
+                </div>
             </div>
             <div class="modal-actions">
-                <button class="btn-primary" @click="saveImportedQuestions">确认导入</button>
+                <button type="button" class="btn" @click="aiCleanImportQuestions" :disabled="aiImportCleanLoading || importLoading">{{ aiImportCleanLoading ? 'AI 整理中…' : 'AI 整理选中题（可选）' }}</button>
+                <button class="btn-primary" @click="saveImportedQuestions" :disabled="aiImportCleanLoading">确认导入</button>
                 <button class="btn" @click="cancelImport">取消</button>
             </div>
         </div>
@@ -1216,32 +1371,6 @@
         </div>
     </div>
 
-    <!-- 薄弱分析：添加知识点 -->
-    <div class="modal" v-if="showWeakKpModal" @click.self="closeWeakKpModal">
-        <div class="modal-body modal-narrow">
-            <h3>添加知识点</h3>
-            <div class="form-row">
-                <label>名称</label>
-                <input type="text" ref="weakKpModalInput" v-model.trim="weakKpName" placeholder="例如：三角函数" @keyup.enter="confirmWeakKp">
-            </div>
-            <div class="form-row">
-                <label>层级</label>
-                <select v-model.number="weakParentId">
-                    <option :value="null">一级知识点</option>
-                    <option v-for="k in kpTree" :key="k.id" :value="k.id">
-                        {{ '　'.repeat(k.level) }}{{ k.name }}（{{ k.level + 1 }} 级）
-                    </option>
-                </select>
-                <p class="add-hint" v-if="weakParentId">将作为「{{ weakParentName }}」的子知识点</p>
-                <p class="add-hint" v-else>将作为「{{ currentWeakSubjectName }}」下的一级知识点</p>
-            </div>
-            <div class="modal-actions">
-                <button class="btn-primary" @click="confirmWeakKp" :disabled="!weakKpName">添加</button>
-                <button class="btn" @click="closeWeakKpModal">取消</button>
-            </div>
-        </div>
-    </div>
-
     <!-- 新增学科 -->
     <div class="modal" v-if="showAddSubjectModal" @click.self="showAddSubjectModal=false">
         <div class="modal-body modal-narrow">
@@ -1282,7 +1411,7 @@
                         <li>{{ subjectKpCount(pendingDeleteSubject.id) }} 个知识点（含全部下级知识点）</li>
                         <li>{{ pendingDeleteQuestionCount }} 道错题</li>
                         <li>这些错题的复习记录、复习计划、笔记与学习资源</li>
-                        <li>关联的知识图谱与统计报表数据</li>
+                        <li>关联的知识图谱与学习分析数据</li>
                     </ul>
                     <p class="danger-note">此操作不可恢复，且无法通过备份还原已删除的内容。</p>
                 </div>
@@ -1293,65 +1422,6 @@
                     <button class="btn" @click="pendingDeleteSubject=null" :disabled="deletingSubject">返回重选</button>
                 </div>
             </template>
-        </div>
-    </div>
-
-    <!-- 知识点管理 -->
-    <div class="modal" v-if="showKpManager" @click.self="closeKpManager">
-        <div class="modal-body modal-wide">
-            <div class="kp-manager-head">
-                <div>
-                    <h3>知识点目录</h3>
-                    <div class="kp-subject-switch">
-                        <button v-for="s in subjects" :key="s.id" type="button" class="chip-main" :class="{active: kpForm.subject_id === s.id}" @click="selectSubjectDir(s)">
-                            {{ s.name }}
-                            <span class="chip-count" v-if="subjectKpCount(s.id)">{{ subjectKpCount(s.id) }}</span>
-                        </button>
-                    </div>
-                </div>
-                <button type="button" class="modal-close" @click="closeKpManager" aria-label="关闭"><ui-icon name="x"></ui-icon></button>
-            </div>
-
-            <div v-if="!kpForm.subject_id" class="empty-tip">请先选择要管理的学科</div>
-            <template v-else>
-                <div class="dir-search">
-                    <input type="search" v-model="kpSearch" placeholder="输入知识点名称，自动定位到对应目录">
-                </div>
-                <div v-if="kpRows.length" class="dir-tree">
-                    <div v-for="row in kpRows" :key="row.key" class="dir-row" :class="{'dir-subject': row.isSubject, active: !row.isSubject && row.node.id === kpForm.parent_id, flash: row.flash}">
-                        <button type="button" class="dir-toggle" @click="toggleDirRow(row)">
-                            <span class="dir-arrow" :class="{expanded: row.expanded}"><ui-icon name="chevron-right"></ui-icon></span>
-                        </button>
-                        <button type="button" class="dir-label" @click="row.isSubject ? toggleDirRow(row) : openKpDetail(row.node)" :style="{paddingLeft: (row.isSubject ? 0 : row.depth * 22) + 'px'}">
-                            <span class="dir-dot" v-if="row.isSubject"><ui-icon name="folder"></ui-icon></span>
-                            <span class="dir-dot" v-else>●</span>
-                            <span class="dir-name" :class="{highlight: row.highlight}">{{ row.name }}</span>
-                            <span class="badge" v-if="row.count">{{ row.count }}</span>
-                        </button>
-                        <span class="dir-actions">
-                            <button v-if="row.isSubject" type="button" class="mini-btn" @click.stop="startRootKp(row.node)"><ui-icon name="plus"></ui-icon>一级</button>
-                            <template v-else>
-                                <button type="button" class="mini-btn" @click.stop="startDirChild(row.node)"><ui-icon name="plus"></ui-icon>子级</button>
-                                <button type="button" class="mini-btn mini-danger" @click.stop="deleteDirKp(row.node)">删除</button>
-                            </template>
-                        </span>
-                    </div>
-                </div>
-                <div v-if="kpSearch && !kpRows.length" class="empty-tip">没有找到匹配的知识点，换个关键词试试。</div>
-                <div v-if="!kpSearch && !kpRows.length" class="empty-tip">该学科还没有知识点，在下方输入名称开始搭建。</div>
-                <div class="dir-add">
-                    <span class="dir-add-label" v-if="settingsKpHint">添加到「{{ settingsKpHint }}」下</span>
-                    <span class="dir-add-label" v-else>在「{{ selectedDirSubjectName }}」下添加一级知识点</span>
-                    <div class="dir-add-line">
-                        <input type="text" ref="settingsKpInput" v-model="kpForm.name" @keyup.enter="addDirKp" placeholder="输入新知识点名称">
-                        <button class="btn-primary" @click="addDirKp">添加知识点</button>
-                        <button v-if="settingsKpHint" type="button" class="btn" @click="clearDirParent">取消挂接</button>
-                    </div>
-                </div>
-            </template>
-            <div class="modal-actions">
-                <button class="btn" @click="closeKpManager">完成</button>
-            </div>
         </div>
     </div>
 
@@ -1398,22 +1468,46 @@
         <div class="modal-body detail-modal">
             <h3>错题详情</h3>
             <div class="detail-content">
-                <p><strong>题干：</strong></p>
-                <div class="latex-block" v-html="renderedTitle(detailQuestion.title_text)"></div>
-                <button v-if="detailQuestion.title_image" type="button" class="image-preview-trigger" @click="openImagePreview(detailQuestion.title_image)" aria-label="放大查看详情图片">
-                    <img :src="detailQuestion.title_image" class="preview-img" alt="错题详情图片"><span>点击放大查看</span>
-                </button>
-                <p><strong>正确答案：</strong>{{ detailQuestion.correct_answer }}</p>
-                <p><strong>学生答案：</strong>{{ detailQuestion.user_answer }}</p>
-                <p><strong>解析：</strong></p>
-                <div class="latex-block" v-html="renderedTitle(detailQuestion.analysis)"></div>
-                <p><strong>错误原因：</strong>{{ detailQuestion.mistake_reason }}</p>
-                <p><strong>知识点：</strong>
+                <strong>题干</strong>
+                <div class="latex-block" v-html="latexHtml(detailQuestion.title_text || '图片题')"></div>
+                <div v-if="detailQuestion.options && detailQuestion.options.length" class="question-options">
+                    <p v-for="(opt, oi) in detailQuestion.options" :key="oi">{{ opt }}</p>
+                </div>
+                <div v-if="questionImages(detailQuestion, 'title_images').length" class="image-grid">
+                    <button type="button" class="image-preview-trigger" v-for="(url, ii) in questionImages(detailQuestion, 'title_images')" :key="url" @click="openImagePreview(url)" :aria-label="'放大查看详情图片 ' + (ii + 1)">
+                        <img :src="url" class="preview-img" loading="lazy" alt="错题详情图片"><span>点击放大查看</span>
+                    </button>
+                </div>
+                <section v-if="detailQuestion.user_answer"><strong>我的作答（录题时）</strong><div class="latex-block" v-html="latexHtml(detailQuestion.user_answer)"></div></section>
+                <section v-if="detailQuestion.correct_answer || questionImages(detailQuestion, 'answer_images').length"><strong>参考答案</strong>
+                    <div v-if="detailQuestion.correct_answer" class="latex-block" v-html="latexHtml(detailQuestion.correct_answer)"></div>
+                    <div v-if="questionImages(detailQuestion, 'answer_images').length" class="image-grid">
+                        <button type="button" class="image-preview-trigger" v-for="(url, ii) in questionImages(detailQuestion, 'answer_images')" :key="url" @click="openImagePreview(url)" :aria-label="'放大查看答案图片 ' + (ii + 1)">
+                            <img :src="url" class="preview-img" loading="lazy" alt="答案图片"><span>点击放大查看</span>
+                        </button>
+                    </div>
+                </section>
+                <button class="btn-primary" @click="openTrace(detailQuestion)">知识溯源</button>
+                <button class="btn" @click="openVerification(detailQuestion)">针对错因练一道验证题</button>
+                <button class="btn" @click="practiceOriginal(detailQuestion)">重新练原题</button>
+                <section v-if="verificationHistory.length"><strong>错因验证记录</strong><article v-for="v in verificationHistory">
+                    <p>{{v.cause}} · {{v.result ? '本次答对':'仍需加强'}} · {{v.label}}</p>
+                    <details><summary>查看题目与作答</summary><div v-html="latexHtml(v.title_text)"></div><p>本次作答：{{v.attempt_text || '未填写'}}</p><p>{{v.source}}</p></details>
+                </article></section>
+                <section v-if="detailQuestion.mistake_reason"><strong>已记录的错因</strong><div class="latex-block" v-html="latexHtml(detailQuestion.mistake_reason)"></div></section>
+                <p v-if="detailQuestion.knowledge_points?.length"><strong>关联知识点</strong>
                     <span class="tag" v-for="kp in detailQuestion.knowledge_points" :key="kp.id">{{ kp.name }}</span>
                 </p>
+                <details v-if="detailQuestion.analysis || questionImages(detailQuestion, 'analysis_images').length"><summary>完整解析</summary>
+                    <div v-if="detailQuestion.analysis" class="latex-block" v-html="latexHtml(detailQuestion.analysis)"></div>
+                    <div v-if="questionImages(detailQuestion, 'analysis_images').length" class="image-grid">
+                        <button type="button" class="image-preview-trigger" v-for="(url, ii) in questionImages(detailQuestion, 'analysis_images')" :key="url" @click="openImagePreview(url)" :aria-label="'放大查看解析图片 ' + (ii + 1)">
+                            <img :src="url" class="preview-img" loading="lazy" alt="解析图片"><span>点击放大查看</span>
+                        </button>
+                    </div>
+                </details>
             </div>
             <div class="modal-actions">
-                <button class="btn-primary" @click="openTrace(detailQuestion)">知识溯源</button>
                 <button class="btn" @click="openMindMap(detailQuestion)">知识导图</button>
                 <button class="btn" @click="detailQuestion=null">关闭</button>
             </div>
@@ -1424,6 +1518,7 @@
         <div class="modal" v-if="mindMapModal.show" @click.self="closeMindMap()">
         <div class="modal-body edit-modal">
             <h3>知识溯源思维导图 <small v-if="mindMapDirty" class="tag">有未保存修改</small></h3>
+            <button class="btn" @click="openVerification(mindMapModal.question)">针对错因练一道验证题</button>
             <div class="mindmap">
                 <div class="mind-node mind-question">{{ mindMapModal.map.question_text || '这道错题' }}</div>
                 <div class="mind-connector"></div>
@@ -1499,21 +1594,21 @@
     </div>
 
     <!-- 知识图谱节点详情 -->
-    <div class="modal" v-if="graphDetail.show" @click.self="graphDetail.show=false">
-        <div class="modal-body edit-modal node-detail-modal">
-            <h3>{{ graphDetail.kp && graphDetail.kp.name }}</h3>
-            <p class="typical-source">{{ graphDetail.path }}</p>
-            <div class="detail-tabs">
-                <button type="button" :class="{active: graphDetail.tab==='overview'}" @click="graphDetail.tab='overview'">概览说明</button>
-                <button type="button" :class="{active: graphDetail.tab==='knowledge'}" @click="graphDetail.tab='knowledge'">知识库内容</button>
-                <button type="button" :class="{active: graphDetail.tab==='resources'}" @click="graphDetail.tab='resources'">学习资源</button>
-            </div>
-            <div class="detail-panel" v-show="graphDetail.tab==='overview'">
+    <div class="modal graph-reader-overlay" v-if="graphDetail.show" @click.self="closeGraphDetail">
+        <div class="modal-body graph-reader" role="dialog" aria-modal="true" aria-labelledby="reader-title">
+            <header class="reader-head"><div><h3 id="reader-title">{{ graphDetail.kp.name }}</h3><p>{{ graphDetail.path }}</p></div><button type="button" class="btn" ref="readerBack" @click="closeGraphDetail">{{ graphDetail.origin === 'settings' ? '返回目录' : '返回图谱' }}</button></header>
+            <div class="detail-tabs"><button v-for="tab in [{id:'overview',name:'概览'},{id:'knowledge',name:'知识笔记'},{id:'resources',name:'复习资料'}]" :key="tab.id" :aria-pressed="graphDetail.tab===tab.id" :class="{active:graphDetail.tab===tab.id}" @click="graphDetail.tab=tab.id">{{ tab.name }}</button></div>
+            <div class="reader-scroll" :key="graphDetail.tab">
+            <p v-if="graphDetail.loadError" role="alert">{{ graphDetail.loadError }}</p>
+            <div class="detail-panel" v-if="graphDetail.tab==='overview'">
                 <div class="trace-block">
-                    <label>知识点说明</label>
-                    <textarea v-model="graphDetail.description" rows="5" class="ai-content" placeholder="可以自己编辑知识点说明"></textarea>
+                    <h4>知识点说明</h4>
+                    <div v-if="!graphDetail.editDescription" class="reader-prose" v-html="latexHtml(graphDetail.description || '尚未填写说明。')"></div>
+                    <button v-if="!graphDetail.editDescription" class="btn" @click="graphDetail.editDescription=true">编辑说明</button>
+                    <template v-else>
+                    <textarea aria-label="知识点说明" v-model="graphDetail.description" rows="5" class="ai-content" placeholder="可以自己编辑知识点说明"></textarea>
                     <div class="action-row">
-                        <button type="button" class="btn-primary" @click="saveGraphDescription">保存说明</button>
+                        <button type="button" class="btn-primary" @click="saveGraphDescription">保存说明</button><button class="btn" @click="graphDetail.description=graphDetail.kp.description || ''; graphDetail.editDescription=false">取消编辑</button>
                         <button type="button" class="btn-ai" @click="generateGraphSummary" :disabled="graphDetail.aiLoading">{{ graphDetail.aiLoading ? 'AI 整理中...' : 'AI 精简知识点' }}</button>
                         <button v-if="graphDetail.aiLoading" type="button" class="btn" @click="cancelGraphAiGeneration">停止生成</button>
                         <template v-if="graphDetail.aiContent">
@@ -1521,27 +1616,31 @@
                             <button type="button" class="btn" @click="applyGraphSummaryAsDescription">设为说明</button>
                         </template>
                     </div>
+                    </template>
                 </div>
                 <div class="trace-block" v-if="graphDetail.aiContent">
                     <label>AI 精简结果</label>
                     <textarea v-model="graphDetail.aiContent" rows="8" class="ai-content"></textarea>
                 </div>
             </div>
-            <div class="detail-panel" v-show="graphDetail.tab==='knowledge'">
+            <div class="detail-panel" v-if="graphDetail.tab==='knowledge'">
                 <p v-if="graphDetail.loadError" class="inline-error">{{ graphDetail.loadError }}</p>
                 <div v-if="graphDetail.materials.length" class="trace-block">
-                    <label>已保存的知识库内容</label>
+                    <h4>已保存的笔记</h4>
                     <details v-for="m in graphDetail.materials" :key="m.id" class="typical-item">
                         <summary>{{ materialTypeLabel(m.type) }}</summary>
-                        <textarea v-model="m.content" rows="8" class="ai-content" style="margin-top:8px"></textarea>
+                        <div v-if="!m.editing" class="reader-prose" v-html="latexHtml(m.content)"></div>
+                        <button v-if="!m.editing" class="btn" @click="m.original=m.content; m.editing=true">编辑笔记</button>
+                        <textarea v-if="m.editing" v-model="m.content" rows="8" class="ai-content" style="margin-top:8px"></textarea>
                         <div class="action-row">
-                            <button type="button" class="btn-primary" @click="saveMaterialEdit(m)">保存修改</button>
+                            <button v-if="m.editing" type="button" class="btn-primary" @click="saveMaterialEdit(m)">保存修改</button>
                             <button type="button" class="btn btn-danger" @click="deleteMaterial(m, 'graphDetail')">删除</button>
                         </div>
                     </details>
                 </div>
-                <div class="trace-block">
-                    <label>新增知识库内容</label>
+                <button class="btn" v-if="!graphDetail.addNote" @click="graphDetail.addNote=true">添加笔记</button>
+                <div class="trace-block" v-else>
+                    <label>新增知识笔记</label>
                     <div class="inline-add-row">
                         <select v-model="graphDetail.newType" class="material-type-select">
                             <option value="note">笔记</option>
@@ -1561,54 +1660,38 @@
                     <p class="add-hint" v-if="graphDetail.aiDraftContent">AI 已生成精简草稿，点「用 AI 结果填充」写入上方输入框。</p>
                 </div>
             </div>
-            <div class="detail-panel" v-show="graphDetail.tab==='resources'">
+            <div class="detail-panel" v-if="graphDetail.tab==='resources'">
                 <div class="resource-section">
-                    <h4>我的学习资源</h4>
-                    <p v-if="!graphDetail.resources.length" class="empty-tip">还没有学习资源，可以在下方新增，或先用 AI 推荐。</p>
-                    <details v-for="r in graphDetail.resources" :key="r.id" class="typical-item">
-                        <summary>{{ r.type === 'textbook' ? '教材' : r.type === 'course' ? '网课' : '笔记' }} · {{ r.title || '未命名' }}</summary>
-                        <div class="resource-grid">
-                            <select v-model="r.type">
-                                <option value="textbook">教材页码</option>
-                                <option value="course">网课链接</option>
-                                <option value="note">笔记</option>
-                            </select>
-                            <input v-model="r.title" placeholder="标题">
-                            <input v-if="r.type==='textbook'" v-model="r.page" placeholder="教材页码">
-                            <input v-if="r.type==='course'" v-model="r.url" placeholder="链接">
+                    <h4>复习资料</h4>
+                    <p class="form-hint">用于回看教材、课程和个人笔记。作答原文可在错题的「知识溯源」中核对。</p>
+                    <template v-if="!graphDetail.resourceForm">
+                        <button class="btn-primary" @click="editReaderResource()">添加资料</button>
+                        <p v-if="!graphDetail.resources.length" class="empty-tip">可以添加教材页码、课程链接或带附件的个人笔记。</p>
+                        <article class="reader-resource" v-for="r in graphDetail.resources" :key="r.id">
+                            <div><strong>{{ r.title || '未命名资料' }}</strong><span v-if="r.page"> · {{ r.page }}</span>
+                                <a v-if="safeCourseLink(r.url)" :href="r.url" target="_blank" rel="noopener noreferrer">打开链接</a>
+                                <a v-if="r.attachment?.startsWith('/uploads/')" :href="r.attachment" target="_blank" rel="noopener noreferrer">查看附件</a>
+                            </div>
+                            <details v-if="r.content"><summary>阅读正文</summary><div class="reader-prose" v-html="latexHtml(r.content)"></div></details>
+                            <button class="reader-edit" @click="editReaderResource(r)">编辑资料</button>
+                        </article>
+                    </template>
+                    <form v-else class="reader-form" @submit.prevent="saveResource()">
+                        <label>资料类型<select v-model="graphDetail.resourceForm.type"><option value="textbook">教材</option><option value="course">网课</option><option value="note">个人笔记</option></select></label>
+                        <label>{{ graphDetail.resourceForm.type==='textbook' ? '教材名称' : '标题' }}<input v-model.trim="graphDetail.resourceForm.title"></label>
+                        <label v-if="graphDetail.resourceForm.type==='textbook'">教材页码<input v-model="graphDetail.resourceForm.page" placeholder="例如：第 38～40 页"></label>
+                        <label v-if="graphDetail.resourceForm.type==='course'">课程链接<input type="url" v-model.trim="graphDetail.resourceForm.url"></label>
+                        <label v-if="graphDetail.resourceForm.type==='note' || graphDetail.resourceForm.content">正文<textarea rows="5" v-model="graphDetail.resourceForm.content"></textarea></label>
+                        <label>附件（可选）<input type="file" @change="uploadResourceAttachment"></label><small v-if="graphDetail.resourceForm.attachment">已附文件</small>
+                        <div class="action-row"><button class="btn-primary" :disabled="graphDetail.uploading || graphDetail.saving">保存资料</button><button class="btn" type="button" @click="graphDetail.resourceForm=null">取消</button>
+                            <button v-if="graphDetail.resourceForm.id" class="btn" type="button" @click="deleteResource(graphDetail.resourceForm)">删除资料</button>
+                            <button type="button" class="btn" @click="generateAiResources" :disabled="graphDetail.aiResourcesLoading">AI 推荐</button>
                         </div>
-                        <textarea v-model="r.content" rows="3" class="ai-content" style="margin-top:8px"></textarea>
-                        <p v-if="r.attachment" class="typical-source">附件：<a :href="r.attachment" target="_blank">打开附件</a></p>
-                        <div class="action-row">
-                            <button type="button" class="btn-primary" @click="saveResource(r)">保存修改</button>
-                            <button type="button" class="btn btn-danger" @click="deleteResource(r)">删除</button>
-                        </div>
-                    </details>
-
-                    <h4 class="section-gap">新增我的资源</h4>
-                    <div class="resource-grid">
-                        <select v-model="graphDetail.resourceForm.type">
-                            <option value="textbook">教材页码</option>
-                            <option value="course">网课链接</option>
-                            <option value="note">笔记</option>
-                        </select>
-                        <input v-model="graphDetail.resourceForm.title" placeholder="标题">
-                        <input v-if="graphDetail.resourceForm.type==='textbook'" v-model="graphDetail.resourceForm.page" placeholder="教材页码">
-                        <input v-if="graphDetail.resourceForm.type==='course'" v-model="graphDetail.resourceForm.url" placeholder="链接">
-                    </div>
-                    <textarea v-model="graphDetail.resourceForm.content" rows="4" class="ai-content" style="margin-top:8px" placeholder="笔记内容"></textarea>
-                    <div class="action-row">
-                        <label class="btn" style="cursor:pointer">上传附件<input type="file" hidden @change="uploadResourceAttachment"></label>
-                        <span class="typical-source" v-if="graphDetail.resourceForm.attachment">已上传附件</span>
-                        <button type="button" class="btn-ai" @click="generateAiResources" :disabled="graphDetail.aiResourcesLoading">
-                            {{ graphDetail.aiResourcesLoading ? '推荐中...' : 'AI 推荐' }}
-                        </button>
-                        <button type="button" class="btn-primary" @click="saveResource()">新增资源</button>
-                    </div>
-                    <div class="ai-resource-list" v-if="graphDetail.aiResources.length">
+                    </form>
+                    <div class="ai-resource-list" v-if="graphDetail.resourceForm && graphDetail.aiResources.length">
                         <div v-for="(item, idx) in graphDetail.aiResources" :key="idx" class="ai-resource-card">
                             <strong>{{ item.title }}</strong>
-                            <a v-if="item.type==='course' && item.url" :href="item.url" target="_blank">打开 B站搜索</a>
+                            <a v-if="item.type==='course' && safeCourseLink(item.url)" :href="item.url" target="_blank">打开 B站搜索</a>
                             <p v-if="item.content">{{ item.content }}</p>
                             <button type="button" class="mini-btn" @click="useAiResource(item)">填入表单</button>
                             <button type="button" class="mini-btn" @click="saveAiResource(item)">保存到学习资源</button>
@@ -1616,8 +1699,6 @@
                     </div>
                 </div>
             </div>
-            <div class="modal-actions">
-                <button class="btn" @click="graphDetail.show=false">关闭</button>
             </div>
         </div>
     </div>
@@ -1696,30 +1777,29 @@
     <div class="modal" v-if="traceModal.show" @click.self="traceModal.show=false">
         <div class="modal-body edit-modal">
             <h3>知识溯源</h3>
+            <p class="form-hint" v-if="currentNav === 'review'">本次溯源使用录题时保存的题干、作答和解析。</p>
             <div v-if="traceModal.loading" class="ocr-status">大模型分析中，请稍候...</div>
             <template v-else-if="traceModal.data">
-                <div class="trace-block">
-                    <label>错误表象</label>
-                    <div class="review-detail-text" v-html="latexHtml(traceModal.data.symptom)"></div>
-                </div>
-                <p class="form-hint">先核对原文证据和本地资料。可修改知识点名称、判断原因，再勾选确认；未勾选的内容不会关联错题。</p>
+                <p v-if="!traceModal.data.has_answer" class="form-hint">可能涉及的知识点如下。补充你的作答后，可以进一步分析出错步骤。</p>
                 <div v-for="group in [{key: 'direct_points', title: '直接知识点'}, {key: 'prerequisite_points', title: '前置知识点'}]" :key="group.key" class="trace-block">
                     <h4>{{ group.title }}</h4>
                     <article v-for="(p, idx) in (traceModal.data[group.key] || [])" :key="idx" class="trace-evidence-card">
-                        <label class="trace-choice">
-                            <input type="checkbox" v-model="p._selected">
-                            确认这个知识点
-                            <span class="tag">{{ p.exists ? '知识库已有' : '确认后新建' }}</span>
-                            <span class="trace-confidence">AI 置信度 {{ Math.round((p.confidence || 0) * 100) }}%</span>
-                        </label>
-                        <label :for="group.key + '-name-' + idx">知识点名称（可修正）</label>
-                        <input :id="group.key + '-name-' + idx" type="text" maxlength="100" v-model.trim="p.name" @change="refreshTracePoint(p)">
-                        <label :for="group.key + '-reason-' + idx">AI 判断原因（可修正）</label>
-                        <textarea :id="group.key + '-reason-' + idx" v-model="p.reason" rows="2"></textarea>
-                        <strong>输入中核对到的原文</strong>
+                        <div class="panel-head">
+                            <label class="trace-choice"><input type="checkbox" v-model="p._selected">{{ p.name || '未命名知识点' }}</label>
+                            <button type="button" class="btn" :aria-expanded="!!p._editing" @click="p._editing = !p._editing">{{ p._editing ? '收起修正' : '修正' }}</button>
+                        </div>
+                        <strong>{{ traceEvidenceLabel(p) }}</strong>
                         <blockquote v-if="p.evidence_verified" class="trace-evidence-quote">{{ p.evidence }}</blockquote>
-                        <p v-else class="form-hint">模型未提供可核对的原文证据，请人工检查判断是否成立。</p>
-                        <strong>已保存的学习资料</strong>
+                        <p v-if="p.evidence_source !== 'user_answer'" class="form-hint">{{ p.evidence_verified ? '这段引文不能确认具体出错步骤。' : '模型未返回可核对的原文，请结合自己的步骤核对。' }}</p>
+                        <strong>{{ traceModal.data.has_answer ? 'AI 推测与理由（待核对）' : '可能涉及的知识点' }}</strong>
+                        <div class="review-detail-text" v-html="latexHtml(p.reason || '模型未说明原因。')"></div>
+                        <template v-if="p._editing">
+                            <label :for="group.key + '-name-' + idx">知识点名称</label>
+                            <input :id="group.key + '-name-' + idx" type="text" maxlength="100" v-model.trim="p.name" @change="refreshTracePoint(p)">
+                            <label :for="group.key + '-reason-' + idx">判断原因</label>
+                            <textarea :id="group.key + '-reason-' + idx" v-model="p.reason" rows="2"></textarea>
+                        </template>
+                        <strong>关联知识点 · {{ p.name }} <small>{{ p.exists ? '知识库已有' : '确认后新建' }}</small></strong>
                         <p v-if="p.knowledge_note" class="review-attempt-text">知识点笔记：{{ p.knowledge_note }}</p>
                         <ul v-if="p.sources && p.sources.length" class="trace-source-list">
                             <li v-for="(source, sourceIndex) in p.sources" :key="sourceIndex">
@@ -1729,15 +1809,21 @@
                                 <details v-if="source.content"><summary>查看笔记内容</summary><p class="review-attempt-text">{{ source.content }}</p></details>
                             </li>
                         </ul>
-                        <p v-else class="form-hint">尚未关联学习来源。可在知识点详情中补充教材页码、笔记或学习链接。</p>
+                        <small class="trace-confidence">模型置信度 {{ Math.round(p.confidence * 100) }}%</small>
                     </article>
                 </div>
                 <div class="trace-block">
                     <label>根因分析</label>
-                    <div class="review-detail-text" v-html="latexHtml(traceModal.data.root_cause)"></div>
+                    <template v-if="traceAnswerPoint">
+                        <strong>我的作答原文</strong>
+                        <blockquote class="trace-evidence-quote">{{ traceAnswerPoint.evidence }}</blockquote>
+                        <p>AI 推测，仍需核对</p>
+                        <div class="review-detail-text" v-html="latexHtml(traceModal.data.root_cause || traceAnswerPoint.reason)"></div>
+                    </template>
+                    <p v-else class="form-hint">{{ !traceModal.data.has_answer ? '尚无学生作答，补充作答后可进一步分析。' : '没有可单独定位到作答步骤的引文，暂无法确认错因。' }}</p>
                 </div>
                 <div class="trace-block" v-if="traceModal.data.path && traceModal.data.path.length">
-                    <label>溯源路径</label>
+                    <label>AI 推测的溯源路径</label>
                     <div class="trace-path">{{ traceModal.data.path.join('  →  ') }}</div>
                 </div>
             </template>

@@ -56,10 +56,12 @@ exit /b 1
 
 :run
 echo [INFO] Starting wrongbook application...
-echo [INFO] Browser will open http://localhost:5000
+if not defined PORT set "PORT=5000"
 echo [INFO] Keep this window open while using the application.
 echo.
-start "" powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 3; Start-Process 'http://localhost:5000'"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\show_lan_urls.ps1"
+if not errorlevel 1 set "WRONGBOOK_URLS_SHOWN=1"
+start "" powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 3; Start-Process ('http://127.0.0.1:' + $env:PORT)"
 "%PYTHON_EXE%" app.py
 set "EXIT_CODE=%ERRORLEVEL%"
 echo.

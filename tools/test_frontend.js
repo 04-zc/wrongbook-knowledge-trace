@@ -34,6 +34,24 @@ const context = {
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8'), context);
 const state = options.data();
+const directory = {
+    subjects: [{id: 1, name: '数学'}, {id: 2, name: '英语'}],
+    knowledgePoints: [{id: 1, subject_id: 1, parent_id: null, name: '函数'},
+        {id: 2, subject_id: 1, parent_id: 1, name: '一次函数'},
+        {id: 3, subject_id: 2, parent_id: null, name: '语法'}],
+    dirExpanded: {s1: true, s2: true, 1: true, 2: true, 3: true}, kpSearch: '', lastAddedKpId: null
+};
+for (let round = 0; round < 100; round++) {
+    directory.dirExpanded[1] = round % 2 === 0;
+    const rows = options.computed.kpRows.call(directory);
+    assert.equal(rows.find(row => row.key === 's1').count, 1);
+    assert.equal(rows.find(row => row.key === 'k1').count, 1);
+    assert.equal(rows.filter(row => row.key === 'k2').length, round % 2 === 0 ? 1 : 0);
+    assert.equal(new Set(rows.map(row => row.key)).size, rows.length);
+}
+directory.kpSearch = '一次函数';
+assert.ok(options.computed.kpRows.call(directory).some(row => row.key === 'k2'));
+console.log('PASS: 学科与知识点同编号时反复展开 100 次无重复或递归，搜索正确');
 const template = fs.readFileSync(path.join(__dirname, '../static/index.html'), 'utf8');
 const handlers = [...template.matchAll(/@[\w.]+="([A-Za-z]\w*)(?=\(|")/g)];
 for (const match of handlers) {
@@ -41,6 +59,13 @@ for (const match of handlers) {
 }
 console.log('PASS: ' + handlers.length + ' 个直接页面事件均有对应方法');
 assert.equal(state.planDate, '2026-11-11', '凌晨默认复习日期应为本地今天');
+assert.equal(options.methods.weakLabel(0), '扎实');
+assert.equal(options.methods.weakLabel(2.75), '基本掌握');
+assert.equal(options.methods.weakLabel(4.5), '需要巩固');
+assert.equal(options.methods.weakLabel(6.5), '比较薄弱');
+assert.equal(options.methods.weakLabel(8.5), '重点突破');
+assert.equal(options.methods.weakLevel(5.9), 'mid');
+assert.equal(options.methods.weakLevel(6), 'high');
     assert.equal(typeof options.methods.confirmBackupImport, 'function');
     assert.equal(typeof options.methods.cancelAiGeneration, 'function');
     assert.equal(typeof options.methods.cancelOcr, 'function');
@@ -117,6 +142,41 @@ function instance(userId) {
     await broken.discardEntryDraft();
     assert.equal(browserStorage.has('wrongbook_entry_draft_3'), false);
     console.log('PASS: 编辑不覆盖草稿、存储失败保留输入、清空与损坏草稿处理');
+
+    const camera = instance(5);
+    camera.inputMode = 'camera';
+    camera.form.title_text = '识别出的题干';
+    camera.form.title_images = ['/uploads/u5/ocr.png'];
+    camera.form.title_image = '/uploads/u5/ocr.png';
+    camera.ocrSession = { image: '/uploads/u5/ocr.png', text: '识别出的题干' };
+    camera.exitInputMode();
+    assert.equal(camera.form.title_text, '', '退出拍照重选应自动删除上次 OCR 题干');
+    assert.deepEqual(camera.form.title_images, [], '退出拍照重选应自动删除上次 OCR 图片');
+    camera.form.title_text = '手动前缀\n识别出的题干';
+    camera.form.title_images = ['/uploads/u5/ocr.png', '/uploads/u5/keep.png'];
+    camera.ocrSession = { image: '/uploads/u5/ocr.png', text: '识别出的题干' };
+    camera.discardOcrSession();
+    assert.equal(camera.form.title_text, '手动前缀', '只撤销 OCR 写入部分，不误删手动文本');
+    assert.deepEqual(camera.form.title_images, ['/uploads/u5/keep.png'], '保留手动添加的其他图片');
+    console.log('PASS: 拍照重选/退出自动撤销上一次 OCR 文字与图片，保留手动内容');
+
+    const removeOcr = instance(6);
+    removeOcr.form.title_text = 'cos\n2\ny';
+    removeOcr.form.title_images = ['/uploads/u6/ocr.png', '/uploads/u6/manual.png'];
+    removeOcr.form.title_image = '/uploads/u6/ocr.png';
+    removeOcr.ocrSession = { image: '/uploads/u6/ocr.png', text: 'cos\n2\ny', beforeText: '' };
+    removeOcr.removeFormImage('title_images', 1);
+    assert.equal(removeOcr.form.title_text, 'cos\n2\ny', '移除普通配图不能误删 OCR 题干');
+    removeOcr.removeFormImage('title_images', 0);
+    assert.equal(removeOcr.form.title_text, '', '手动移除 OCR 照片时应同步删除识别题干');
+    assert.deepEqual(removeOcr.form.title_images, [], 'OCR 照片已移除');
+    assert.equal(removeOcr.ocrSession.image, '', 'OCR 会话应清空');
+    removeOcr.form.title_text = '我手写的开头\n错误识别文字';
+    removeOcr.form.title_images = ['/uploads/u6/ocr2.png'];
+    removeOcr.ocrSession = { image: '/uploads/u6/ocr2.png', text: '错误识别文字', beforeText: '我手写的开头' };
+    removeOcr.removeFormImage('title_images', 0);
+    assert.equal(removeOcr.form.title_text, '我手写的开头', '移除 OCR 照片后保留识别前手写题干');
+    console.log('PASS: 手动移除 OCR 照片时同步撤销该照片的识别题干');
 
     const session = instance(4);
     session.reviewQuestions = [{ id: 1, title_text: '第一题' }, { id: 2, title_text: '第二题' }];
@@ -199,6 +259,19 @@ function instance(userId) {
     assert.equal(reveals, 1);
     context.document.querySelector = () => null;
     console.log('PASS: 复习快捷键与输入框、输入法、组合键、弹窗保护');
+    const hintFirst = instance(70);
+    hintFirst.openReviewQuestion({ id: 1, verification_id: 1, title_text: '快捷键提示题' });
+    assert.equal(hintFirst.reviewShortcutHintVisible, true, '第一次复习应显示快捷键提示');
+    hintFirst.dismissReviewShortcutHint();
+    assert.equal(hintFirst.reviewShortcutHintVisible, false);
+    assert.equal(browserStorage.get('wrongbook_review_shortcut_hint_70'), 'done');
+    const hintAgain = instance(70);
+    hintAgain.openReviewQuestion({ id: 1, verification_id: 1, title_text: '快捷键提示题' });
+    assert.equal(hintAgain.reviewShortcutHintVisible, false, '同一账号第二次复习不再重复提示');
+    const hintOther = instance(71);
+    hintOther.openReviewQuestion({ id: 1, verification_id: 1, title_text: '快捷键提示题' });
+    assert.equal(hintOther.reviewShortcutHintVisible, true, '不同账号首次使用各自提示一次');
+    console.log('PASS: 快捷键提示仅首次使用显示，并按账号记忆');
     const editor = instance(8);
     editor.form.title_text = '未提交草稿';
     editor.editQuestion({ id: 99, title_text: '需要修改的题目', updated_at: 'v1' });
@@ -235,7 +308,7 @@ function instance(userId) {
     let nextNav = '';
     onboarding.goTo = nav => { nextNav = nav; };
     onboarding.onboardingOpenRecommendedAction();
-    assert.equal(nextNav, 'settings');
+    assert.equal(nextNav, 'input');
     assert.equal(onboarding.shouldShowOnboarding(), false);
     console.log('PASS: 导图按题目隔离暂存和账号级新手引导');
 })().catch(error => { console.error(error); process.exitCode = 1; });

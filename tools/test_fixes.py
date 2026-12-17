@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ['FLASK_ENV'] = 'testing'
 
 import db
+from PIL import Image
 # use a throwaway DB so the real data.db is untouched
 TMP = tempfile.mkdtemp()
 db.DB_PATH = os.path.join(TMP, 'test.db')
@@ -152,7 +153,13 @@ r = client.post('/api/upload_image', data={'file': (io.BytesIO(b'<script>alert(1
 check('html renamed as png rejected', r.status_code == 400, r.status_code)
 r = client.post('/api/upload_image', data={'file': (io.BytesIO(b'\x89PNG\r\n\x1a\n' + b'\x00' * 16), 'real.png')},
                 content_type='multipart/form-data')
-check('png magic accepted', r.status_code == 200, r.data[:120])
+check('truncated png rejected', r.status_code == 400, r.data[:120])
+_png = io.BytesIO()
+Image.new('RGB', (96, 96), 'white').save(_png, 'PNG')
+VALID_PNG = _png.getvalue()
+r = client.post('/api/upload_image', data={'file': (io.BytesIO(VALID_PNG), 'real.png')},
+                content_type='multipart/form-data')
+check('valid png accepted', r.status_code == 200, r.data[:120])
 alice = db.get_user_by_username('alice')
 other = webapp.app.test_client()
 other.post('/api/auth/login', json={'username': 'bob', 'password': 'bbb222'})

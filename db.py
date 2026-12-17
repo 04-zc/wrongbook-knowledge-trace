@@ -12,7 +12,7 @@ import unicodedata
 from difflib import SequenceMatcher
 from datetime import datetime, timedelta
 from sqlalchemy import (
-    create_engine, Column, Integer, String, Text, DateTime,
+    create_engine, Column, Integer, String, Text, DateTime, LargeBinary,
     ForeignKey, Boolean, Float, select, func, case, delete,
     UniqueConstraint, inspect, text, event
 )
@@ -49,6 +49,29 @@ class User(Base):
             'username': self.username,
             'created_at': self.created_at.isoformat() if self.created_at else None
         }
+
+class VerificationPaper(Base):
+    __tablename__ = 'verification_papers'
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    subject_id = Column(Integer, ForeignKey('subjects.id'), nullable=False)
+    metadata_json = Column(Text, nullable=False)
+    filename = Column(Text, nullable=False)
+    document = Column(LargeBinary, nullable=False)
+    items = Column(Text, nullable=False)
+
+
+class VerificationAttempt(Base):
+    __tablename__ = 'verification_attempts'
+    __table_args__ = (UniqueConstraint('user_id', 'fingerprint'),)
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    question_id = Column(Integer, ForeignKey('questions.id'), nullable=False)
+    fingerprint = Column(Text, nullable=False)
+    exercise = Column(Text, nullable=False)
+    answer = Column(Text)
+    result = Column(Integer)
+
 
 class Subject(Base):
     __tablename__ = 'subjects'
@@ -101,6 +124,9 @@ class Question(Base):
     subject_id = Column(Integer, ForeignKey('subjects.id'), nullable=True)
     title_text = Column(Text, nullable=False)
     title_image = Column(String(255), default='')
+    title_images = Column(Text, default='[]')
+    answer_images = Column(Text, default='[]')
+    analysis_images = Column(Text, default='[]')
     options = Column(Text, default='[]')
     user_answer = Column(Text, default='')
     correct_answer = Column(Text, default='')
@@ -116,12 +142,16 @@ class Question(Base):
     review_logs = relationship('ReviewLog', back_populates='question', cascade='all, delete-orphan')
 
     def to_dict(self, include_kps=True):
+        title_images = _read_images(getattr(self, 'title_images', '[]'), self.title_image)
         d = {
             'id': self.id,
             'subject_id': self.subject_id,
             'subject_name': self.subject.name if self.subject else None,
             'title_text': self.title_text,
-            'title_image': self.title_image,
+            'title_image': title_images[0] if title_images else (self.title_image or ''),
+            'title_images': title_images,
+            'answer_images': _read_images(getattr(self, 'answer_images', '[]')),
+            'analysis_images': _read_images(getattr(self, 'analysis_images', '[]')),
             'options': _load_options(self.options),
             'user_answer': self.user_answer,
             'correct_answer': self.correct_answer,
@@ -368,6 +398,13 @@ def _migrate_legacy_schema():
                 conn.execute(text(f'ALTER TABLE {t} ADD COLUMN user_id INTEGER'))
         if 'questions' in tables and 'deleted_at' not in _columns('questions'):
             conn.execute(text('ALTER TABLE questions ADD COLUMN deleted_at DATETIME'))
+        if 'questions' in tables:
+            existing = set(_columns('questions'))
+            for column in ('title_images', 'answer_images', 'analysis_images'):
+                if column not in existing:
+                    conn.execute(text(
+                        f"ALTER TABLE questions ADD COLUMN {column} TEXT DEFAULT '[]'"
+                    ))
         if 'settings' in tables and 'user_id' not in _columns('settings'):
             legacy = True
             conn.execute(text('DROP TABLE settings'))
@@ -476,6 +513,8 @@ def rename_user(user_id, new_username):
 
 def delete_user_account(user_id):
     session = get_session()
+    for model in (VerificationPaper, VerificationAttempt):
+        session.execute(delete(model).where(model.user_id == user_id))
     qids = session.execute(select(Question.id).where(Question.user_id == user_id)).scalars().all()
     kpids = session.execute(select(KnowledgePoint.id).where(KnowledgePoint.user_id == user_id)).scalars().all()
     if qids:
@@ -542,7 +581,9 @@ def delete_subject(sid):
     kpids = session.execute(
         select(KnowledgePoint.id).where(KnowledgePoint.user_id == uid, KnowledgePoint.subject_id == sid)
     ).scalars().all()
+    session.execute(delete(VerificationPaper).where(VerificationPaper.subject_id == sid, VerificationPaper.user_id == uid))
     if qids:
+        session.execute(delete(VerificationAttempt).where(VerificationAttempt.question_id.in_(qids)))
         session.execute(delete(QuestionKP).where(QuestionKP.question_id.in_(qids)))
         session.execute(delete(ReviewLog).where(ReviewLog.question_id.in_(qids)))
         session.execute(delete(ReviewPlan).where(ReviewPlan.question_id.in_(qids)))
@@ -742,6 +783,46 @@ def _dump_options(value):
         return '[]'
 
 
+def _clean_images(value):
+    """把图片列/入参归一化成去重后的 URL 字符串数组。"""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            value = []
+        elif text.startswith('['):
+            try:
+                value = json.loads(text)
+            except (TypeError, ValueError):
+                value = [text]
+        else:
+            value = [text]
+    if not isinstance(value, (list, tuple)):
+        return []
+    result = []
+    for item in value:
+        if isinstance(item, str):
+            item = item.strip()
+            if item and item not in result:
+                result.append(item)
+    return result
+
+
+def _read_images(value, fallback=''):
+    items = _clean_images(value)
+    if not items and isinstance(fallback, str) and fallback.strip():
+        items = [fallback.strip()]
+    return items[:3]
+
+
+def _write_images(value, fallback=''):
+    items = _clean_images(value)
+    if not items and isinstance(fallback, str) and fallback.strip():
+        items = [fallback.strip()]
+    if len(items) > 3:
+        raise ValueError('每类图片最多保存 3 张')
+    return json.dumps(items, ensure_ascii=False)
+
+
 def _sync_kp_links(session, question, kp_list):
     session.execute(QuestionKP.__table__.delete().where(QuestionKP.question_id == question.id))
     if not kp_list:
@@ -775,10 +856,20 @@ def add_question(data):
     uid = current_user_id()
     session = get_session()
     title_text = (data.get('title_text') or '').strip()
-    title_image = (data.get('title_image') or '').strip()
-    if not title_text and not title_image:
+    title_images = _clean_images(data.get('title_images'))
+    if not title_images and (data.get('title_image') or '').strip():
+        title_images = [(data.get('title_image') or '').strip()]
+    if len(title_images) > 3:
+        session.close()
+        raise ValueError('每类图片最多保存 3 张')
+    if not title_text and not title_images:
         session.close()
         raise ValueError('请输入题干文本或上传图片')
+    answer_images = _clean_images(data.get('answer_images'))
+    analysis_images = _clean_images(data.get('analysis_images'))
+    if len(answer_images) > 3 or len(analysis_images) > 3:
+        session.close()
+        raise ValueError('每类图片最多保存 3 张')
     subject_id = data.get('subject_id')
     if subject_id is not None:
         subj = session.execute(
@@ -791,7 +882,10 @@ def add_question(data):
         user_id=uid,
         subject_id=subject_id,
         title_text=data.get('title_text', ''),
-        title_image=data.get('title_image', ''),
+        title_image=title_images[0] if title_images else '',
+        title_images=_dump_options(title_images),
+        answer_images=_dump_options(answer_images),
+        analysis_images=_dump_options(analysis_images),
         options=_dump_options(data.get('options', [])),
         user_answer=data.get('user_answer', ''),
         correct_answer=data.get('correct_answer', ''),
@@ -824,10 +918,25 @@ def update_question(qid, data):
         raise ConflictError('这道题已在其他窗口被修改，请刷新后重试', current)
     # 编辑后仍需保证题干文本或图片至少留有一项
     next_title = (data.get('title_text', q.title_text) or '').strip()
-    next_image = (data.get('title_image', q.title_image) or '').strip()
-    if not next_title and not next_image:
+    current_title_images = _read_images(getattr(q, 'title_images', '[]'), q.title_image)
+    if 'title_images' in data:
+        next_images = _clean_images(data.get('title_images'))
+    elif 'title_image' in data:
+        image = (data.get('title_image') or '').strip()
+        next_images = [image] if image else []
+    else:
+        next_images = current_title_images
+    if len(next_images) > 3:
+        session.close()
+        raise ValueError('每类图片最多保存 3 张')
+    if not next_title and not next_images:
         session.close()
         raise ValueError('请输入题干文本或上传图片')
+    next_answer_images = _clean_images(data.get('answer_images', getattr(q, 'answer_images', '[]')))
+    next_analysis_images = _clean_images(data.get('analysis_images', getattr(q, 'analysis_images', '[]')))
+    if len(next_answer_images) > 3 or len(next_analysis_images) > 3:
+        session.close()
+        raise ValueError('每类图片最多保存 3 张')
     if 'subject_id' in data and data['subject_id'] is not None:
         subj = session.execute(
             select(Subject).where(Subject.id == data['subject_id'], Subject.user_id == uid)
@@ -835,10 +944,17 @@ def update_question(qid, data):
         if not subj:
             session.close()
             raise ValueError('学科无效或不属于当前用户')
-    for field in ['subject_id', 'title_text', 'title_image', 'user_answer',
+    for field in ['subject_id', 'title_text', 'user_answer',
                   'correct_answer', 'analysis', 'mistake_reason', 'status']:
         if field in data:
             setattr(q, field, data[field])
+    if 'title_images' in data or 'title_image' in data:
+        q.title_images = _dump_options(next_images)
+        q.title_image = next_images[0] if next_images else ''
+    if 'answer_images' in data:
+        q.answer_images = _dump_options(next_answer_images)
+    if 'analysis_images' in data:
+        q.analysis_images = _dump_options(next_analysis_images)
     # options 必须走序列化，否则前端传来的数组会在 UPDATE 时触发 sqlite3.InterfaceError
     if 'options' in data:
         q.options = _dump_options(data['options'])
@@ -892,45 +1008,49 @@ def purge_question(qid):
     q = session.execute(select(Question).where(Question.id == qid, Question.user_id == uid, Question.deleted_at.is_not(None))).scalar_one_or_none()
     if q:
         # 复习日志和知识点关联由 ORM 清理，其余附属表需要手动清理。
-        for model in (ReviewPlan, KnowledgeTrace, MindMap, KpFeedback):
+        for model in (VerificationAttempt, ReviewPlan, KnowledgeTrace, MindMap, KpFeedback):
             session.execute(delete(model).where(model.question_id == qid))
         session.delete(q)
         session.commit()
     session.close()
     return True
 
-def add_review(qid, result, note='', attempt_text=None):
+def add_review(qid, result, note='', attempt_text=None, plan_id=None):
     if result not in (0, 1):
         raise ValueError('复习结果只能是已掌握或仍需加强')
     if attempt_text is not None and not isinstance(attempt_text, str):
         raise ValueError('本次作答必须是文本')
     uid = current_user_id()
-    session = get_session()
-    q = session.execute(select(Question).where(Question.id == qid, Question.user_id == uid, Question.deleted_at.is_(None))).scalar_one_or_none()
-    if not q:
-        session.close()
-        return False
-    point_ids = {link.kp_id for link in q.kp_links}
-    # 复用 note 保存有标记的结构化记录，兼容旧笔记且无需迁移用户数据库。
-    before = {}
-    if attempt_text is not None and point_ids:
-        before = {point['id']: point for point in weak_analysis(q.subject_id, top_n=len(list_kps(q.subject_id)))
-                  if point['id'] in point_ids}
-    log = ReviewLog(question_id=qid, result=result, note=note)
-    session.add(log)
-    q.status = 1 if result == 1 else 0
-    session.commit()
-    if attempt_text is not None:
-        after = {point['id']: point for point in weak_analysis(q.subject_id, top_n=len(list_kps(q.subject_id)))
-                 if point['id'] in point_ids} if point_ids else {}
-        log.note = json.dumps({
-            'kind': 'review_attempt', 'attempt_text': attempt_text.strip(), 'note': note,
-            'weak_changes': [{'name': point['name'], 'before': point['weak_index'],
-                              'after': after[kid]['weak_index']}
-                             for kid, point in before.items() if kid in after]
-        }, ensure_ascii=False)
+    with get_session() as session:
+        q = session.execute(select(Question).where(Question.id == qid, Question.user_id == uid, Question.deleted_at.is_(None))).scalar_one_or_none()
+        if not q:
+            return False
+        point_ids = {link.kp_id for link in q.kp_links}
+        if plan_id is not None:
+            claimed = session.query(ReviewPlan).filter_by(
+                id=plan_id, user_id=uid, question_id=qid, status='pending'
+            ).update({'status': 'done'}, synchronize_session=False)
+            if not claimed:
+                raise ValueError('该计划已处理或与当前错题不匹配，请刷新计划列表')
+        # 复用 note 保存有标记的结构化记录，兼容旧笔记且无需迁移用户数据库。
+        before = {}
+        if attempt_text is not None and point_ids:
+            before = {point['id']: point for point in _weak_analysis(session, q.subject_id, None)
+                      if point['id'] in point_ids}
+        log = ReviewLog(question_id=qid, result=result, note=note)
+        session.add(log)
+        q.status = 1 if result == 1 else 0
+        session.flush()
+        if attempt_text is not None:
+            after = {point['id']: point for point in _weak_analysis(session, q.subject_id, None)
+                     if point['id'] in point_ids} if point_ids else {}
+            log.note = json.dumps({
+                'kind': 'review_attempt', 'attempt_text': attempt_text.strip(), 'note': note,
+                'weak_changes': [{'name': point['name'], 'before': point['weak_index'],
+                                  'after': after[kid]['weak_index']}
+                                 for kid, point in before.items() if kid in after]
+            }, ensure_ascii=False)
         session.commit()
-    session.close()
     return True
 
 
@@ -1042,6 +1162,8 @@ def list_review_plans():
         result.append({
             **plan.to_dict(),
             'question_text': question.title_text,
+            'title_image': question.title_image,
+            'title_images': _read_images(getattr(question, 'title_images', '[]'), question.title_image),
             'subject_id': question.subject_id,
             'status_text': {'pending': '待复习', 'done': '已完成', 'skipped': '已跳过'}.get(plan.status, plan.status)
         })
@@ -1299,6 +1421,9 @@ UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'uploads')
 # learning_resources.url 存的是 B站等外部链接，绝不能当成本地文件处理。
 UPLOAD_REF_FIELDS = (
     ('questions', 'title_image'),
+    ('questions', 'title_images'),
+    ('questions', 'answer_images'),
+    ('questions', 'analysis_images'),
     ('learning_resources', 'attachment'),
 )
 
@@ -1359,11 +1484,23 @@ def referenced_upload_paths():
                 ).fetchone()
                 if not exists:
                     continue
+                columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})').fetchall()}
+                if column not in columns:
+                    continue
                 raise
             for (value,) in rows:
-                rel = _upload_relpath(value)
-                if rel:
-                    refs.add(rel)
+                candidates = [value]
+                if isinstance(value, str) and value.lstrip().startswith('['):
+                    try:
+                        parsed = json.loads(value)
+                    except (TypeError, ValueError):
+                        parsed = None
+                    if isinstance(parsed, list):
+                        candidates = parsed
+                for candidate in candidates:
+                    rel = _upload_relpath(candidate)
+                    if rel:
+                        refs.add(rel)
     finally:
         conn.close()
     return refs
@@ -1556,8 +1693,12 @@ def _weak_events(created, logs):
 
 
 def weak_analysis(subject_id=None, top_n=10):
+    with get_session() as session:
+        return _weak_analysis(session, subject_id, top_n)
+
+
+def _weak_analysis(session, subject_id, top_n):
     uid = current_user_id()
-    session = get_session()
 
     # 1) 知识点 + 关联错题数 / 未掌握数
     q = select(
@@ -1634,7 +1775,6 @@ def weak_analysis(subject_id=None, top_n=10):
         )
         item['weak_index'] = round(score * 10, 2)
     base.sort(key=lambda x: (-x['weak_index'], -x['question_count'], -x['unmastered_count']))
-    session.close()
     return base[:top_n]
 
 def kp_tree(subject_id):
@@ -1894,11 +2034,15 @@ def import_user_data(user_id, data):
         links_by_question.setdefault(link.get('question_id'), []).append(link)
     for q in data.get('questions', []):
         links = links_by_question.get(q['id'], [])
+        restored_title_images = _read_images(q.get('title_images', '[]'), q.get('title_image', ''))
         obj = Question(
             user_id=user_id,
             subject_id=subject_map.get(q.get('subject_id')),
             title_text=q.get('title_text', ''),
-            title_image=q.get('title_image', ''),
+            title_image=restored_title_images[0] if restored_title_images else q.get('title_image', ''),
+            title_images=_dump_options(restored_title_images),
+            answer_images=_dump_options(_read_images(q.get('answer_images', '[]'))),
+            analysis_images=_dump_options(_read_images(q.get('analysis_images', '[]'))),
             options=_dump_options(q.get('options', '[]')),
             user_answer=q.get('user_answer', ''),
             correct_answer=q.get('correct_answer', ''),

@@ -4,6 +4,8 @@ requests>=2.28
 Pillow>=9.0
 PyMuPDF>=1.23
 python-docx>=0.8
+# 纯 Python 的旧版 .doc 转换（不依赖 Microsoft Word / COM）
+msdoc2docx>=0.36.7
 # OCR 功能需手动安装（体积较大）
 # paddlepaddle>=2.5
 # paddleocr>=2.7

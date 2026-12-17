@@ -134,6 +134,29 @@ chk('汇总接口错题数与报表一致',
     summary.status_code == 200 and summary_data.get('totals', {}).get('questions') == 4,
     summary_data.get('totals'))
 
+physics = db.add_subject('物理')
+motion = db.add_kp(physics['id'], '匀加速运动')
+db.add_question({'subject_id': physics['id'], 'title_text': '速度变化',
+                 'knowledge_points': [{'id': motion['id']}]})
+for sid, name, count, point, foreign in [(subject['id'], '数学', 4, '函数', '匀加速运动'),
+                                         (physics['id'], '物理', 1, '匀加速运动', '函数')]:
+    scoped = client.get('/api/reports/summary', query_string={'subject_id': sid}).get_json()
+    chk(name + '概览、建议、排行和趋势', scoped['totals']['questions'] == count
+        and scoped['priority'][0]['name'] == scoped['weak_points'][0]['name'] == point
+        and sum(day['added'] for day in scoped['trend']) == count)
+    for fmt in ['word', 'pdf']:
+        response = client.get('/api/reports/export/' + fmt, query_string={'subject_id': sid})
+        if fmt == 'word':
+            document = docx.Document(io.BytesIO(response.data))
+            content = ''.join(p.text for p in document.paragraphs)
+            content += ''.join(c.text for t in document.tables for r in t.rows for c in r.cells)
+        else:
+            with fitz.open(stream=response.data, filetype='pdf') as document:
+                content = ''.join(page.get_text() for page in document)
+        content = ''.join(content.split())
+        chk(name + fmt + '实际文件范围与日期', foreign not in content and all(
+            term in content for term in (name, point, f'错题总数：{count}', today.isoformat(),
+                                        '近7天', '30天趋势', '前10项', '复习优先级建议')))
 print('=== PASS (%d) ===' % len(PASS))
 for name in PASS:
     print('  ok  ' + name)
